@@ -529,12 +529,14 @@ public:
         std::string sourceChain = GetArg("-shadowforkchain", "main");
 
         const CChainParams* pSourceParams;
-        if (sourceChain == "test")
+        if (sourceChain == "main")
+            pSourceParams = static_cast<const CChainParams*>(&mainParams);
+        else if (sourceChain == "test")
             pSourceParams = static_cast<const CChainParams*>(&testNetParams);
         else if (sourceChain == "regtest")
             pSourceParams = static_cast<const CChainParams*>(&regTestParams);
         else
-            pSourceParams = static_cast<const CChainParams*>(&mainParams);
+            throw std::runtime_error(strprintf("Invalid value for -shadowforkchain: '%s' (expected main, test, or regtest).", sourceChain));
 
         // Keep the shadowfork P2P message start isolated while teaching the
         // block/undo file reader to look for the source chain's on-disk magic.
@@ -574,7 +576,7 @@ public:
         consensus.defaultAssumeValid = uint256S("0x00");
 
         // Fast coinbase maturity for dev convenience
-        consensus.nCoinbaseMaturity = GetArg("-shadowforkmaturity", 1);
+        consensus.nCoinbaseMaturity = ShadowForkMaturityFromCommandLine();
 
         consensus.hashGenesisBlock = genesis.GetHash();
 
@@ -637,10 +639,10 @@ CChainParams& Params(const std::string& chain)
 
 void SelectParams(const std::string& network)
 {
-    SelectBaseParams(network);
     if (network == CBaseChainParams::SHADOWFORK) {
         shadowForkParams.InitFromSourceChain();
     }
+    SelectBaseParams(network);
     pCurrentParams = &Params(network);
 }
 

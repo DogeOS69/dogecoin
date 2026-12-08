@@ -109,7 +109,7 @@ class ShadowForkIntegrationTest(BitcoinTestFramework):
             os.makedirs(datadir)
         rpc_u, rpc_p = rpc_auth_pair(n)
         with open(os.path.join(datadir, "dogecoin.conf"), 'w', encoding='utf8') as f:
-            f.write("shadowfork=0\n")  # Fork from genesis
+            f.write("shadowfork=1\n")  # Fork at the loaded tip (genesis on a fresh datadir)
             f.write("shadowforkchain=test\n")  # Align with snapshot chain
             f.write("shadowforkmaturity=1\n")
             f.write("rpcuser=" + rpc_u + "\n")
@@ -574,7 +574,7 @@ class ShadowForkIntegrationTest(BitcoinTestFramework):
                 self.log.info("SKIP: Shadow node at genesis (height 0) - bootstrap data needed for practical testing")
                 self.log.info("To enable block stepping tests:")
                 self.log.info("  1. Copy blocks/ and chainstate/ from testnet node to shadow datadir/shadowfork/")
-                self.log.info("  2. Restart with -shadowfork=<height> matching your data")
+                self.log.info("  2. Restart with -shadowfork -shadowforkheight=<height> matching your data")
                 return
 
             self.log.info(f"Stepping {step_count} blocks...")
@@ -708,7 +708,7 @@ class ShadowForkIntegrationTest(BitcoinTestFramework):
                 self.log.info("SKIP: Shadow node at genesis (height 0) - cannot step without bootstrap data")
                 self.log.info("To enable Tests 1 & 8:")
                 self.log.info("  1. Copy blocks/ and chainstate/ from testnet node to shadow datadir")
-                self.log.info("  2. Restart with -shadowfork=<height> matching your data")
+                self.log.info("  2. Restart with -shadowfork -shadowforkheight=<height> matching your data")
                 return
 
             step_count = fork_height - current_height

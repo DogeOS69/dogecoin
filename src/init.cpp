@@ -475,7 +475,8 @@ std::string HelpMessage(HelpMessageMode mode)
     if (showDebug) {
         strUsage += HelpMessageGroup(_("Shadow fork options (dev/testing):"));
         strUsage += HelpMessageOpt("-buildshadowforksnapshot", _("Build or refresh the global shadow fork block-index snapshot from the current source datadir and exit"));
-        strUsage += HelpMessageOpt("-shadowfork=<height>", _("Enable shadow fork mode, forking from the specified block height"));
+        strUsage += HelpMessageOpt("-shadowfork", _("Enable shadow fork mode on a copy of a source-chain datadir. Never use on a node holding real keys"));
+        strUsage += HelpMessageOpt("-shadowforkheight=<n>", _("In shadow fork mode, cut the loaded source chain back to height <n> at startup (0 = genesis; default: fork at the loaded tip)"));
         strUsage += HelpMessageOpt("-shadowforkchain=<chain>", _("Source chain to fork from: main, test, or regtest (default: main)"));
         strUsage += HelpMessageOpt("-shadowforkmaturity=<n>", strprintf(_("Coinbase maturity for shadow fork (default: %d)"), 1));
         strUsage += HelpMessageOpt("-shadowforkfastblockindexcandidates", _("In shadow fork mode, populate block index candidates from the active tip only during startup (default: 1)"));
@@ -487,8 +488,8 @@ std::string HelpMessage(HelpMessageMode mode)
         strUsage += HelpMessageOpt("-shadowforkusesnapshot", _("Use the global shadow fork block-index snapshot during shadow fork startup when available (default: 1)"));
         strUsage += HelpMessageOpt("-shadowforksnapshotroot=<dir>", _("Root directory for shared shadow fork snapshots; defaults to the nearest ancestor shadow-snapshots directory or <datadir>/shadow-snapshots"));
         strUsage += HelpMessageOpt("-shadowforksnapshotwindow=<n>", _("Eagerly load the newest <n> active-chain block-index entries from the snapshot at startup, lazily loading older active-chain entries on demand (default: 8192)"));
-        strUsage += HelpMessageOpt("-shadowforkstartupcut", _("In shadow fork mode, cut the active chain to -shadowfork=<height> during startup instead of requiring external invalidateblock rollback (default: 1)"));
-        strUsage += HelpMessageOpt("-shadowforktruststartupcut", _("In shadow fork mode, trust the prepared-volume UTXO snapshot when cutting to -shadowfork=<height>, without undo-replaying inherited source blocks. Intended only for isolated test runtimes that spend post-fork outputs; do not enable on nodes connected to real networks because chainstate will not match consensus history (default: 0)"));
+        strUsage += HelpMessageOpt("-shadowforkstartupcut", _("In shadow fork mode, cut the active chain to -shadowforkheight during startup instead of requiring external invalidateblock rollback (default: 1)"));
+        strUsage += HelpMessageOpt("-shadowforktruststartupcut", _("In shadow fork mode, trust the prepared-volume UTXO snapshot when cutting to -shadowforkheight, without undo-replaying inherited source blocks. Intended only for isolated test runtimes that spend post-fork outputs; do not enable on nodes connected to real networks because chainstate will not match consensus history (default: 0)"));
         strUsage += HelpMessageOpt("-shadowforkskipwalletrescan", _("In shadow fork mode, trust the startup-cut tip and skip stale inherited wallet rescans (default: 1)"));
         strUsage += HelpMessageOpt("-shadowforkmemoryonlywallet", _("In shadow fork mode, skip wallet transaction DB loads and keep wallet-generated state in memory only, including transactions, address/account metadata, keys, keypool, and HD counters. Intended only for isolated test runtimes; do not later reuse generated addresses with this flag disabled (default: 0)"));
     }
@@ -933,33 +934,32 @@ bool AppInitParameterInteraction()
         LogPrintf("Shadow fork snapshot build requested for source chain %s\n", network_id);
     }
 
-    // Shadow fork parameter validation
-    if (IsArgSet("-shadowfork")) {
-        int64_t nForkHeight = GetArg("-shadowfork", -1);
-        if (nForkHeight < 0) {
-            return InitError(_("Shadow fork height must be a non-negative integer."));
+    // Shadow fork parameter validation. Chain selection already rejected
+    // malformed -shadowfork / -shadowforkchain / -shadowforkmaturity values.
+    if (chainparams.GetConsensus(0).fShadowForkMode) {
+        int nForkHeight;
+        try {
+            nForkHeight = ShadowForkHeightFromCommandLine();
+        } catch (const std::exception& e) {
+            return InitError(e.what());
         }
-
-        std::string sourceChain = GetArg("-shadowforkchain", "main");
-        if (sourceChain != "main" && sourceChain != "test" && sourceChain != "regtest") {
-            return InitError(_("Shadow fork source chain must be 'main', 'test', or 'regtest'."));
+        if (nForkHeight >= 0) {
+            LogPrintf("Shadow fork mode enabled: source chain %s, startup cut to height %d, maturity=%d\n",
+                      GetArg("-shadowforkchain", "main"), nForkHeight, chainparams.GetConsensus(0).nCoinbaseMaturity);
+        } else {
+            LogPrintf("Shadow fork mode enabled: source chain %s, forking at the loaded tip, maturity=%d\n",
+                      GetArg("-shadowforkchain", "main"), chainparams.GetConsensus(0).nCoinbaseMaturity);
         }
-
-        int64_t nMaturity = GetArg("-shadowforkmaturity", 1);
-        if (nMaturity < 0) {
-            return InitError(_("Shadow fork maturity must be a non-negative integer."));
-        }
-
-        LogPrintf("Shadow fork mode enabled: forking from %s at height %d, maturity=%d\n",
-                  sourceChain, nForkHeight, nMaturity);
+    } else if (IsArgSet("-shadowforkheight")) {
+        return InitError(_("-shadowforkheight requires -shadowfork."));
     }
 
     if (GetBoolArg("-shadowforktruststartupcut", false)) {
         if (!chainparams.GetConsensus(0).fShadowForkMode) {
             return InitError(_("-shadowforktruststartupcut requires shadow fork mode."));
         }
-        if (GetArg("-shadowfork", -1) <= 0) {
-            return InitError(_("-shadowforktruststartupcut requires a positive -shadowfork height."));
+        if (ShadowForkHeightFromCommandLine() <= 0) {
+            return InitError(_("-shadowforktruststartupcut requires a positive -shadowforkheight."));
         }
         if (!GetBoolArg("-shadowforkstartupcut", true)) {
             return InitError(_("-shadowforktruststartupcut requires -shadowforkstartupcut."));

@@ -108,6 +108,62 @@ BOOST_AUTO_TEST_CASE(shadowfork_regtest_uses_unique_p2p_magic_and_regtest_disk_m
     SelectParams(CBaseChainParams::MAIN);
 }
 
+BOOST_AUTO_TEST_CASE(shadowfork_flag_parsing)
+{
+    ResetArgs("");
+    BOOST_CHECK(!ShadowForkEnabledFromCommandLine());
+    BOOST_CHECK_EQUAL(ShadowForkHeightFromCommandLine(), -1);
+    BOOST_CHECK_EQUAL(ShadowForkMaturityFromCommandLine(), 1);
+    BOOST_CHECK_EQUAL(ChainNameFromCommandLine(), CBaseChainParams::MAIN);
+
+    ResetArgs("-shadowfork");
+    BOOST_CHECK(ShadowForkEnabledFromCommandLine());
+    ResetArgs("-shadowfork=1");
+    BOOST_CHECK(ShadowForkEnabledFromCommandLine());
+    ResetArgs("-shadowfork=0");
+    BOOST_CHECK(!ShadowForkEnabledFromCommandLine());
+    ResetArgs("-noshadowfork");
+    BOOST_CHECK(!ShadowForkEnabledFromCommandLine());
+    ResetArgs("-noshadowfork -testnet");
+    BOOST_CHECK_EQUAL(ChainNameFromCommandLine(), CBaseChainParams::TESTNET);
+    ResetArgs("-shadowfork -testnet");
+    BOOST_CHECK_THROW(ChainNameFromCommandLine(), std::runtime_error);
+
+    // Legacy -shadowfork=<height> and junk are rejected, not reinterpreted.
+    ResetArgs("-shadowfork=200");
+    BOOST_CHECK_THROW(ShadowForkEnabledFromCommandLine(), std::runtime_error);
+    ResetArgs("-shadowfork=yes");
+    BOOST_CHECK_THROW(ShadowForkEnabledFromCommandLine(), std::runtime_error);
+    ResetArgs("-shadowfork=-1");
+    BOOST_CHECK_THROW(ShadowForkEnabledFromCommandLine(), std::runtime_error);
+
+    ResetArgs("-shadowfork -shadowforkheight=0");
+    BOOST_CHECK_EQUAL(ShadowForkHeightFromCommandLine(), 0);
+    ResetArgs("-shadowfork -shadowforkheight=5000000");
+    BOOST_CHECK_EQUAL(ShadowForkHeightFromCommandLine(), 5000000);
+    ResetArgs("-shadowforkheight=-1");
+    BOOST_CHECK_THROW(ShadowForkHeightFromCommandLine(), std::runtime_error);
+    ResetArgs("-shadowforkheight=12abc");
+    BOOST_CHECK_THROW(ShadowForkHeightFromCommandLine(), std::runtime_error);
+    ResetArgs("-shadowforkheight=");
+    BOOST_CHECK_THROW(ShadowForkHeightFromCommandLine(), std::runtime_error);
+    ResetArgs("-shadowforkheight=99999999999");
+    BOOST_CHECK_THROW(ShadowForkHeightFromCommandLine(), std::runtime_error);
+
+    ResetArgs("-shadowforkmaturity=0");
+    BOOST_CHECK_EQUAL(ShadowForkMaturityFromCommandLine(), 0);
+    ResetArgs("-shadowforkmaturity=-5");
+    BOOST_CHECK_THROW(ShadowForkMaturityFromCommandLine(), std::runtime_error);
+    ResetArgs("-shadowforkmaturity=4294967297");
+    BOOST_CHECK_THROW(ShadowForkMaturityFromCommandLine(), std::runtime_error);
+
+    ResetArgs("-shadowforkchain=mainnet");
+    BOOST_CHECK_THROW(SelectParams(CBaseChainParams::SHADOWFORK), std::runtime_error);
+
+    ResetArgs("");
+    SelectParams(CBaseChainParams::MAIN);
+}
+
 BOOST_AUTO_TEST_CASE(stringarg)
 {
     ResetArgs("");

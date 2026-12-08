@@ -114,7 +114,7 @@ namespace {
         return params.GetConsensus(0).fShadowForkMode &&
             GetBoolArg("-shadowforktruststartupcut", false) &&
             GetBoolArg("-shadowforkstartupcut", true) &&
-            GetArg("-shadowfork", -1) > 0;
+            ShadowForkHeightFromCommandLine() > 0;
     }
 
     bool IsShadowForkInstantMiningEnabled(const Consensus::Params& consensusParams)
@@ -4271,8 +4271,8 @@ static bool TryLoadShadowForkSnapshot(const CChainParams& chainparams)
     uint256 best_block = chainstate_best_block;
     int startup_cut_height = -1;
     ShadowForkActiveChainRecord startup_cut_record;
-    if (GetBoolArg("-shadowforkstartupcut", true) && IsArgSet("-shadowfork")) {
-        const int64_t requested_height = GetArg("-shadowfork", -1);
+    if (GetBoolArg("-shadowforkstartupcut", true)) {
+        const int64_t requested_height = ShadowForkHeightFromCommandLine();
         if (requested_height >= 0 && requested_height <= metadata.active_tip_height) {
             if (!reader.ReadActiveChainRecordAtHeight(static_cast<int>(requested_height), startup_cut_record, &snapshot_error)) {
                 LogPrintf("LoadBlockIndexDB(): shadowfork startup-cut snapshot lookup failed at height %d: %s; falling back to blocks/index scan\n",
@@ -4557,8 +4557,8 @@ bool static LoadBlockIndexDB(const CChainParams& chainparams)
                 __func__);
         }
         if (!IsTrustedShadowForkStartupCutRequested(chainparams) ||
-            GetArg("-shadowfork", -1) != trusted_cut_height) {
-            return error("%s: datadir contains a chainstate marker written by -shadowforktruststartupcut at height %d; restart with shadow fork mode, -shadowforkstartupcut, -shadowforktruststartupcut, and -shadowfork=%d, or rebuild the datadir",
+            ShadowForkHeightFromCommandLine() != trusted_cut_height) {
+            return error("%s: datadir contains a chainstate marker written by -shadowforktruststartupcut at height %d; restart with -shadowfork, -shadowforkstartupcut, -shadowforktruststartupcut, and -shadowforkheight=%d, or rebuild the datadir",
                 __func__, trusted_cut_height, trusted_cut_height);
         }
     }
@@ -4813,14 +4813,13 @@ bool ApplyShadowForkStartupCut(const CChainParams& chainparams)
     LOCK(cs_main);
 
     if (!chainparams.GetConsensus(0).fShadowForkMode ||
-        !GetBoolArg("-shadowforkstartupcut", true) ||
-        !IsArgSet("-shadowfork")) {
+        !GetBoolArg("-shadowforkstartupcut", true)) {
         return true;
     }
 
-    const int64_t requested_height = GetArg("-shadowfork", -1);
-    if (requested_height <= 0) {
-        LogPrintf("%s: no requested positive shadow fork height; keeping loaded source tip height=%d\n",
+    const int64_t requested_height = ShadowForkHeightFromCommandLine();
+    if (requested_height < 0) {
+        LogPrintf("%s: no -shadowforkheight requested; keeping loaded source tip height=%d\n",
             __func__, chainActive.Height());
         return true;
     }

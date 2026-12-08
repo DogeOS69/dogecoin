@@ -7,6 +7,7 @@
 Test shadow fork mode functionality.
 
 Tests cover:
+    - Strict flag parsing and capability marker
     - Shadow fork chain initialization
     - Trivial PoW mining
     - Sentinel signature bypass
@@ -57,7 +58,7 @@ class ShadowForkTest(BitcoinTestFramework):
         rpc_u, rpc_p = rpc_auth_pair(n)
         with open(os.path.join(datadir, "dogecoin.conf"), 'w', encoding='utf8') as f:
             # Use shadowfork mode instead of regtest
-            f.write("shadowfork=0\n")  # Fork from genesis
+            f.write("shadowfork=1\n")  # Fork at the loaded tip (genesis on a fresh datadir)
             f.write("shadowforkchain=main\n")
             f.write("shadowforkmaturity=1\n")
             f.write("rpcuser=" + rpc_u + "\n")
@@ -78,6 +79,9 @@ class ShadowForkTest(BitcoinTestFramework):
 
     def run_test(self):
         """Run all shadow fork tests."""
+        self.log.info("Testing strict shadow fork flag validation...")
+        self.test_flag_validation()
+
         self.log.info("Testing memory-only wallet mode...")
         self.test_memory_only_wallet()
 
@@ -95,6 +99,19 @@ class ShadowForkTest(BitcoinTestFramework):
 
         self.log.info("Testing sentinel signature bypass...")
         self.test_sentinel_signature()
+
+    def test_flag_validation(self):
+        """Test strict -shadowfork/-shadowforkheight parsing and the capability marker."""
+        assert_equal(self.nodes[0].getnetworkinfo()['shadowfork_capabilities'], 'shadowfork-flags-v2')
+        stop_node(self.nodes[0], 0)
+        # Legacy height form is rejected rather than read as a height.
+        self.assert_node_start_fails(["-shadowfork=200"], "-shadowfork no longer takes a height. Use -shadowfork -shadowforkheight=200")
+        self.assert_node_start_fails(["-shadowfork=maybe"], "Invalid value for -shadowfork")
+        self.assert_node_start_fails(["-shadowforkheight=12abc"], "Invalid value for -shadowforkheight")
+        self.assert_node_start_fails(["-shadowforkheight=-1"], "Invalid value for -shadowforkheight")
+        self.assert_node_start_fails(["-shadowforkmaturity=-1"], "Invalid value for -shadowforkmaturity")
+        self.assert_node_start_fails(["-shadowforkchain=mainnet"], "Invalid value for -shadowforkchain")
+        self.nodes[0] = start_node(0, self.options.tmpdir, [])
 
     def test_shadowfork_init(self):
         """Test that shadow fork chain initializes correctly."""
@@ -168,24 +185,24 @@ class ShadowForkTest(BitcoinTestFramework):
         node.generatetoaddress(3, addr)
 
         stop_node(node, 0)
-        self.nodes[0] = start_node(0, self.options.tmpdir, ["-shadowfork=1"])
+        self.nodes[0] = start_node(0, self.options.tmpdir, ["-shadowforkheight=1"])
         stop_node(self.nodes[0], 0)
 
-        self.nodes[0] = start_node(0, self.options.tmpdir, ["-shadowfork=1", "-shadowforktruststartupcut=1"])
+        self.nodes[0] = start_node(0, self.options.tmpdir, ["-shadowforkheight=1", "-shadowforktruststartupcut=1"])
         stop_node(self.nodes[0], 0)
 
         expected = "datadir contains a chainstate marker written by -shadowforktruststartupcut"
-        self.assert_node_start_fails(["-shadowfork=1"], expected)
-        self.assert_node_start_fails(["-shadowfork=2", "-shadowforktruststartupcut=1"], expected)
+        self.assert_node_start_fails(["-shadowforkheight=1"], expected)
+        self.assert_node_start_fails(["-shadowforkheight=2", "-shadowforktruststartupcut=1"], expected)
 
-        self.nodes[0] = start_node(0, self.options.tmpdir, ["-shadowfork=1", "-shadowforktruststartupcut=1"])
+        self.nodes[0] = start_node(0, self.options.tmpdir, ["-shadowforkheight=1", "-shadowforktruststartupcut=1"])
         node = self.nodes[0]
         post_cut_addr = node.getnewaddress()
         post_cut_block = node.generatetoaddress(1, post_cut_addr)[0]
         assert_equal(node.getbestblockhash(), post_cut_block)
 
         stop_node(node, 0)
-        self.nodes[0] = start_node(0, self.options.tmpdir, ["-shadowfork=1", "-shadowforktruststartupcut=1"])
+        self.nodes[0] = start_node(0, self.options.tmpdir, ["-shadowforkheight=1", "-shadowforktruststartupcut=1"])
         assert_equal(self.nodes[0].getbestblockhash(), post_cut_block)
 
     def test_trivial_mining(self):

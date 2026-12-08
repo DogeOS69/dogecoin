@@ -54,6 +54,32 @@ void SelectBaseParams(const std::string& chain);
  */
 std::string ChainNameFromCommandLine();
 
+/** Capability string advertised by binaries that understand the strict
+ *  -shadowfork / -shadowforkheight flag pair (see doc/shadowfork.md). */
+extern const char* const SHADOWFORK_CAPABILITIES;
+
+/**
+ * Strict parse of -shadowfork. Returns false when the flag is absent or
+ * disabled (-noshadowfork / -shadowfork=0); true for -shadowfork or
+ * -shadowfork=1. Throws std::runtime_error for any other value, including the
+ * legacy -shadowfork=<height> form.
+ */
+bool ShadowForkEnabledFromCommandLine();
+
+/**
+ * Strict parse of -shadowforkheight. Returns -1 when the flag is absent
+ * (no startup cut: fork at the loaded tip), otherwise the requested height
+ * (0 = genesis). Throws std::runtime_error for malformed or out-of-range
+ * values.
+ */
+int ShadowForkHeightFromCommandLine();
+
+/**
+ * Strict parse of -shadowforkmaturity (default 1). Throws std::runtime_error
+ * for malformed or out-of-range values.
+ */
+int ShadowForkMaturityFromCommandLine();
+
 /**
  * Return true if SelectBaseParamsFromCommandLine() has been called to select
  * a network.
