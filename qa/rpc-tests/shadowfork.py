@@ -33,12 +33,22 @@ import os
 import logging
 import subprocess
 from test_framework.mininode import CTransaction, CTxIn, CTxOut, COutPoint, sha256
-from test_framework.script import CScript, OP_CHECKSIG, OP_DUP, OP_HASH160, OP_EQUALVERIFY
+from test_framework.script import CScript, OP_0, OP_CHECKSIG, OP_DUP, OP_HASH160, OP_EQUALVERIFY
+from io import BytesIO
 
 import struct
 
 # Sentinel signature: DER-encoded r=1, s=1 with SIGHASH_ALL
 SENTINEL_SIG = bytes.fromhex("3006020101020101" + "01")
+
+
+def assert_raises_jsonrpc_message(node, tx_hex, text="mandatory-script-verify-flag-failed"):
+    try:
+        node.sendrawtransaction(tx_hex)
+    except JSONRPCException as e:
+        assert text in e.error['message'], e.error
+    else:
+        raise AssertionError("sendrawtransaction unexpectedly accepted a sentinel spend")
 
 
 class ShadowForkTest(BitcoinTestFramework):
@@ -47,7 +57,8 @@ class ShadowForkTest(BitcoinTestFramework):
     def __init__(self):
         super().__init__()
         self.setup_clean_chain = True
-        self.num_nodes = 1
+        # node0: shadow fork mode; node1: plain regtest (never connected).
+        self.num_nodes = 2
         self.log = logging.getLogger("ShadowForkTest")
 
     def initialize_shadowfork_datadir(self, dirname, n):
@@ -74,7 +85,8 @@ class ShadowForkTest(BitcoinTestFramework):
 
         # Start node in shadow fork mode
         extra_args = []  # Config is in dogecoin.conf
-        self.nodes = [start_node(0, self.options.tmpdir, extra_args)]
+        self.nodes = [start_node(0, self.options.tmpdir, extra_args),
+                      start_node(1, self.options.tmpdir, [])]
         self.is_network_split = False
 
     def run_test(self):
@@ -261,33 +273,71 @@ class ShadowForkTest(BitcoinTestFramework):
         node.sendrawtransaction(signed_tx['hex'])
         self.log.info("Coinbase spend after 1 block maturity succeeded")
 
-    def test_sentinel_signature(self):
-        """Test that sentinel signature bypasses CHECKSIG."""
-        node = self.nodes[0]
+    def sentinel_spend_hex(self, node, txid, vout, amount, script_sig_items):
+        """Build a raw tx spending txid:vout to a fresh address with the given scriptSig."""
+        dest = node.getnewaddress()
+        raw = node.createrawtransaction([{"txid": txid, "vout": vout}], {dest: amount - 1})
+        tx = CTransaction()
+        tx.deserialize(BytesIO(hex_str_to_bytes(raw)))
+        tx.vin[0].scriptSig = CScript(script_sig_items)
+        return bytes_to_hex_str(tx.serialize())
+
+    def mature_utxo(self, node, mine):
+        """Return a spendable wallet UTXO {txid, vout, amount, address}."""
         addr = node.getnewaddress()
+        mine(addr)
+        utxos = [u for u in node.listunspent() if u['spendable']]
+        assert len(utxos) > 0, "no spendable UTXOs"
+        return utxos[0]
 
-        # Mine some blocks to have funds
-        node.generatetoaddress(2, addr)
+    def test_sentinel_signature(self):
+        """Sentinel signatures spend P2PKH and P2SH multisig outputs through the
+        production mempool and block validation path in shadow mode only."""
+        node = self.nodes[0]
+        node.generatetoaddress(2, node.getnewaddress())
 
-        # Get an unspent output
-        utxos = node.listunspent()
-        if len(utxos) == 0:
-            self.log.warning("No UTXOs available for sentinel test")
-            return
+        # P2PKH: sentinel signature + the output's real pubkey.
+        utxo = self.mature_utxo(node, lambda a: node.generatetoaddress(2, a))
+        pubkey = hex_str_to_bytes(node.validateaddress(utxo['address'])['pubkey'])
+        spend = self.sentinel_spend_hex(node, utxo['txid'], utxo['vout'], utxo['amount'],
+                                        [SENTINEL_SIG, pubkey])
+        p2pkh_txid = node.sendrawtransaction(spend)
+        block = node.generatetoaddress(1, node.getnewaddress())[0]
+        assert p2pkh_txid in node.getblock(block)['tx']
 
-        utxo = utxos[0]
+        # P2SH 2-of-2 multisig: both signatures are sentinels.
+        pk1 = node.validateaddress(node.getnewaddress())['pubkey']
+        pk2 = node.validateaddress(node.getnewaddress())['pubkey']
+        multisig = node.createmultisig(2, [pk1, pk2])
+        fund_txid = node.sendtoaddress(multisig['address'], 100)
+        node.generatetoaddress(1, node.getnewaddress())
+        fund_tx = node.decoderawtransaction(node.getrawtransaction(fund_txid))
+        vout = [o['n'] for o in fund_tx['vout']
+                if multisig['address'] in o['scriptPubKey'].get('addresses', [])][0]
+        redeem = hex_str_to_bytes(multisig['redeemScript'])
+        spend = self.sentinel_spend_hex(node, fund_txid, vout, 100,
+                                        [OP_0, SENTINEL_SIG, SENTINEL_SIG, redeem])
+        p2sh_txid = node.sendrawtransaction(spend)
+        block = node.generatetoaddress(1, node.getnewaddress())[0]
+        assert p2sh_txid in node.getblock(block)['tx']
 
-        # The sentinel signature test would require creating a raw transaction
-        # with the sentinel signature, which needs the scriptPubKey format.
-        # For now, just log that we have the infrastructure in place.
-        self.log.info(f"Sentinel signature test: UTXO available at {utxo['txid']}:{utxo['vout']}")
-        self.log.info(f"Sentinel signature hex: {SENTINEL_SIG.hex()}")
+        # Malformed sentinels (one byte short / one byte long) are real
+        # signature checks and fail.
+        utxo = self.mature_utxo(node, lambda a: node.generatetoaddress(2, a))
+        pubkey = hex_str_to_bytes(node.validateaddress(utxo['address'])['pubkey'])
+        for bad_sig in (SENTINEL_SIG[:-1], SENTINEL_SIG + b"\x00"):
+            spend = self.sentinel_spend_hex(node, utxo['txid'], utxo['vout'], utxo['amount'],
+                                            [bad_sig, pubkey])
+            assert_raises_jsonrpc_message(node, spend)
 
-        # Full sentinel test would involve:
-        # 1. Creating a raw transaction spending the UTXO
-        # 2. Signing with the sentinel signature instead of real signature
-        # 3. Broadcasting the transaction
-        # 4. Verifying it gets accepted
+        # A plain regtest node (default chain, same binary) rejects sentinel spends.
+        plain = self.nodes[1]
+        assert_equal(plain.getblockchaininfo()['chain'], 'regtest')
+        utxo = self.mature_utxo(plain, lambda a: plain.generatetoaddress(70, a))
+        pubkey = hex_str_to_bytes(plain.validateaddress(utxo['address'])['pubkey'])
+        spend = self.sentinel_spend_hex(plain, utxo['txid'], utxo['vout'], utxo['amount'],
+                                        [SENTINEL_SIG, pubkey])
+        assert_raises_jsonrpc_message(plain, spend)
 
 
 if __name__ == '__main__':

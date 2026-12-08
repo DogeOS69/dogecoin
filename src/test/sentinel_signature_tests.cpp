@@ -149,6 +149,20 @@ BOOST_AUTO_TEST_CASE(too_short_signature)
     BOOST_CHECK(!sentinelChecker.CheckSig(shortSig, dummyPubKey, dummyScript, SIGVERSION_BASE));
 }
 
+BOOST_AUTO_TEST_CASE(too_long_signature)
+{
+    // Sentinel prefix followed by extra bytes must not match: the sentinel is
+    // exactly 9 bytes, so arbitrary trailing data cannot ride on the bypass.
+    MockSignatureChecker mockChecker;
+    SentinelSignatureChecker sentinelChecker(mockChecker, true);
+
+    std::vector<unsigned char> longSig = {0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01, 0x01, 0x00};
+    std::vector<unsigned char> dummyPubKey(33, 0x02);
+    CScript dummyScript;
+
+    BOOST_CHECK(!sentinelChecker.CheckSig(longSig, dummyPubKey, dummyScript, SIGVERSION_BASE));
+}
+
 BOOST_AUTO_TEST_CASE(almost_sentinel_signature)
 {
     // Signatures that almost match sentinel pattern should fail

@@ -15,8 +15,16 @@
 /**
  * SentinelSignatureChecker wraps another checker and allows a magic "sentinel"
  * signature to bypass signature verification. Used for shadow fork testing mode.
- * The sentinel signature is a minimal DER-encoded signature with r=1, s=1:
+ * The sentinel signature is exactly the minimal DER-encoded signature with
+ * r=1, s=1 followed by one hash-type byte (9 bytes total):
  * 30 06 02 01 01 02 01 01 [hash_type]
+ *
+ * With the bypass enabled, every output whose script is satisfied by
+ * signatures alone is spendable by anyone. Never enable it on a node that
+ * holds real keys or is connected to a real network.
+ *
+ * Lifetime: the wrapper holds a reference to `checkerIn`, which must outlive
+ * it (in CScriptCheck both are locals of the same scope).
  */
 class SentinelSignatureChecker : public BaseSignatureChecker
 {
@@ -24,12 +32,10 @@ private:
     const BaseSignatureChecker& wrapped;
     bool fEnabled;
 
-    // Check if signature matches sentinel pattern (DER r=1, s=1)
-    // Sentinel format: 30 06 02 01 01 02 01 01 [hashtype]
+    // Sentinel format: 30 06 02 01 01 02 01 01 [hashtype], exactly 9 bytes.
     bool IsSentinelSignature(const std::vector<unsigned char>& vchSig) const
     {
-        // Minimum valid size: 8 bytes (DER) + 1 byte (hash type)
-        if (vchSig.size() < 9) {
+        if (vchSig.size() != 9) {
             return false;
         }
         return vchSig[0] == 0x30 && vchSig[1] == 0x06 &&
@@ -38,7 +44,7 @@ private:
     }
 
 public:
-    SentinelSignatureChecker(const BaseSignatureChecker& checkerIn, bool fEnabledIn = true)
+    SentinelSignatureChecker(const BaseSignatureChecker& checkerIn, bool fEnabledIn)
         : wrapped(checkerIn), fEnabled(fEnabledIn) {}
 
     bool CheckSig(const std::vector<unsigned char>& scriptSig, const std::vector<unsigned char>& vchPubKey, const CScript& scriptCode, SigVersion sigversion) const override
