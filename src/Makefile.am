@@ -139,6 +139,7 @@ BITCOIN_CORE_H = \
   rpc/register.h \
   scheduler.h \
   shadowfork_snapshot.h \
+  script/sentinel.h \
   script/sigcache.h \
   script/sign.h \
   script/standard.h \

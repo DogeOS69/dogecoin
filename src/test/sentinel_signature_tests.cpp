@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include "script/interpreter.h"
+#include "script/sentinel.h"
 #include "script/script.h"
 #include "test/test_bitcoin.h"
 

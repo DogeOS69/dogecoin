@@ -472,6 +472,7 @@ std::string HelpMessage(HelpMessageMode mode)
 
     AppendParamsHelpMessages(strUsage, showDebug);
 
+#ifdef ENABLE_SHADOWFORK
     if (showDebug) {
         strUsage += HelpMessageGroup(_("Shadow fork options (dev/testing):"));
         strUsage += HelpMessageOpt("-buildshadowforksnapshot", _("Build or refresh the global shadow fork block-index snapshot from the current source datadir and exit"));
@@ -493,6 +494,7 @@ std::string HelpMessage(HelpMessageMode mode)
         strUsage += HelpMessageOpt("-shadowforkskipwalletrescan", _("In shadow fork mode, trust the startup-cut tip and skip stale inherited wallet rescans (default: 1)"));
         strUsage += HelpMessageOpt("-shadowforkmemoryonlywallet", _("In shadow fork mode, skip wallet transaction DB loads and keep wallet-generated state in memory only, including transactions, address/account metadata, keys, keypool, and HD counters. Intended only for isolated test runtimes; do not later reuse generated addresses with this flag disabled (default: 0)"));
     }
+#endif // ENABLE_SHADOWFORK
 
     strUsage += HelpMessageGroup(_("Node relay options:"));
     if (showDebug) {
@@ -918,6 +920,9 @@ bool AppInitParameterInteraction()
     // also see: InitParameterInteraction()
 
     if (GetBoolArg("-buildshadowforksnapshot", false)) {
+#ifndef ENABLE_SHADOWFORK
+        return InitError(_("-buildshadowforksnapshot is not available: this binary was built without --enable-shadowfork."));
+#endif
         if (chainparams.GetConsensus(0).fShadowForkMode) {
             return InitError(_("Shadow fork snapshots must be built from a source main/test/regtest datadir, not from a shadow fork datadir."));
         }

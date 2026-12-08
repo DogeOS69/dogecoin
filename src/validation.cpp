@@ -26,6 +26,9 @@
 #include "primitives/transaction.h"
 #include "random.h"
 #include "script/script.h"
+#ifdef ENABLE_SHADOWFORK
+#include "script/sentinel.h"
+#endif
 #include "script/sigcache.h"
 #include "shadowfork_snapshot.h"
 #include "script/standard.h"
@@ -1516,10 +1519,12 @@ bool CScriptCheck::operator()()
     const CScriptWitness *witness = &ptxTo->vin[nIn].scriptWitness;
     CachingTransactionSignatureChecker baseChecker(ptxTo, nIn, amount, cacheStore, *txdata);
 
+#ifdef ENABLE_SHADOWFORK
     if (fAllowSentinel) {
         SentinelSignatureChecker sentinelChecker(baseChecker, true);
         return VerifyScript(scriptSig, scriptPubKey, witness, nFlags, sentinelChecker, &error);
     }
+#endif
     return VerifyScript(scriptSig, scriptPubKey, witness, nFlags, baseChecker, &error);
 }
 

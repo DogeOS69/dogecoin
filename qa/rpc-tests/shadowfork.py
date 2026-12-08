@@ -126,7 +126,7 @@ class ShadowForkTest(BitcoinTestFramework):
     def test_memory_only_wallet(self):
         """Test that generated keys are retained only in memory."""
         stop_node(self.nodes[0], 0)
-        self.nodes[0] = start_node(0, self.options.tmpdir, ["-shadowforkmemoryonlywallet=1"])
+        self.nodes[0] = start_node(0, self.options.tmpdir, ["-shadowforkmemoryonlywallet=1"], stderr=subprocess.DEVNULL)
 
         node = self.nodes[0]
         addr = node.getnewaddress()
@@ -188,21 +188,21 @@ class ShadowForkTest(BitcoinTestFramework):
         self.nodes[0] = start_node(0, self.options.tmpdir, ["-shadowforkheight=1"])
         stop_node(self.nodes[0], 0)
 
-        self.nodes[0] = start_node(0, self.options.tmpdir, ["-shadowforkheight=1", "-shadowforktruststartupcut=1"])
+        self.nodes[0] = start_node(0, self.options.tmpdir, ["-shadowforkheight=1", "-shadowforktruststartupcut=1"], stderr=subprocess.DEVNULL)
         stop_node(self.nodes[0], 0)
 
         expected = "datadir contains a chainstate marker written by -shadowforktruststartupcut"
         self.assert_node_start_fails(["-shadowforkheight=1"], expected)
         self.assert_node_start_fails(["-shadowforkheight=2", "-shadowforktruststartupcut=1"], expected)
 
-        self.nodes[0] = start_node(0, self.options.tmpdir, ["-shadowforkheight=1", "-shadowforktruststartupcut=1"])
+        self.nodes[0] = start_node(0, self.options.tmpdir, ["-shadowforkheight=1", "-shadowforktruststartupcut=1"], stderr=subprocess.DEVNULL)
         node = self.nodes[0]
         post_cut_addr = node.getnewaddress()
         post_cut_block = node.generatetoaddress(1, post_cut_addr)[0]
         assert_equal(node.getbestblockhash(), post_cut_block)
 
         stop_node(node, 0)
-        self.nodes[0] = start_node(0, self.options.tmpdir, ["-shadowforkheight=1", "-shadowforktruststartupcut=1"])
+        self.nodes[0] = start_node(0, self.options.tmpdir, ["-shadowforkheight=1", "-shadowforktruststartupcut=1"], stderr=subprocess.DEVNULL)
         assert_equal(self.nodes[0].getbestblockhash(), post_cut_block)
 
     def test_trivial_mining(self):

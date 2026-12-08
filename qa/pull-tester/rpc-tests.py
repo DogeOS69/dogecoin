@@ -50,6 +50,8 @@ if 'ENABLE_UTILS' not in vars():
     ENABLE_UTILS=0
 if 'ENABLE_ZMQ' not in vars():
     ENABLE_ZMQ=0
+if 'ENABLE_SHADOWFORK' not in vars():
+    ENABLE_SHADOWFORK=0
 
 ENABLE_COVERAGE=0
 
@@ -185,6 +187,12 @@ testScripts = [
 if ENABLE_ZMQ:
     testScripts.append('zmq_test.py')
 
+# Shadow fork tests need a binary built with --enable-shadowfork.
+if ENABLE_SHADOWFORK:
+    testScripts.append('shadowfork.py')
+else:
+    testScripts.append('shadowfork_disabled.py')
+
 testScriptsExt = [
     'pruning.py',
     # vv Tests less than 20m vv
@@ -211,9 +219,11 @@ testScriptsExt = [
     'forknotify.py',
     'invalidateblock.py',
     'maxblocksinflight.py',
-    # Shadow fork integration tests (opt-in, requires TESTNET_RPC_URL for Tests 1, 8)
-    'shadowfork_integration.py',
 ]
+
+if ENABLE_SHADOWFORK:
+    # Opt-in; needs TESTNET_RPC_URL for the source-chain subtests.
+    testScriptsExt.append('shadowfork_integration.py')
 
 
 def runtests():

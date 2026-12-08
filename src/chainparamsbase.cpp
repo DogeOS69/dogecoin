@@ -115,6 +115,10 @@ std::string ChainNameFromCommandLine()
     bool fRegTest = GetBoolArg("-regtest", false);
     bool fTestNet = GetBoolArg("-testnet", false);
     bool fShadowFork = ShadowForkEnabledFromCommandLine();
+#ifndef ENABLE_SHADOWFORK
+    if (fShadowFork)
+        throw std::runtime_error("-shadowfork is not available: this binary was built without --enable-shadowfork.");
+#endif
 
     // Count how many chain types are specified
     int nChainTypes = fRegTest + fTestNet + fShadowFork;
