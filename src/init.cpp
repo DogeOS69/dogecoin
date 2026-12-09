@@ -168,7 +168,6 @@ public:
     // Writes do not need similar protection, as failure to write is handled by the caller.
 };
 
-static CCoinsViewDB *pcoinsdbview = NULL;
 static CCoinsViewErrorCatcher *pcoinscatcher = NULL;
 static std::unique_ptr<ECCVerifyHandle> globalVerifyHandle;
 
@@ -477,7 +476,7 @@ std::string HelpMessage(HelpMessageMode mode)
         strUsage += HelpMessageGroup(_("Shadow fork options (dev/testing):"));
         strUsage += HelpMessageOpt("-buildshadowforksnapshot", _("Build or refresh the global shadow fork block-index snapshot from the current source datadir and exit"));
         strUsage += HelpMessageOpt("-shadowfork", _("Enable shadow fork mode on a copy of a source-chain datadir. Never use on a node holding real keys"));
-        strUsage += HelpMessageOpt("-shadowforkheight=<n>", _("In shadow fork mode, cut the loaded source chain back to height <n> at startup (0 = genesis; default: fork at the loaded tip)"));
+        strUsage += HelpMessageOpt("-shadowforkheight=<n>", _("In shadow fork mode, cut the loaded source chain back to height <n> on first start (0 = genesis; default: fork at the loaded tip). The cut is recorded in the datadir; later starts keep blocks mined since and refuse a different height"));
         strUsage += HelpMessageOpt("-shadowforkchain=<chain>", _("Source chain to fork from: main, test, or regtest (default: main)"));
         strUsage += HelpMessageOpt("-shadowforkmaturity=<n>", strprintf(_("Coinbase maturity for shadow fork (default: %d)"), 1));
         strUsage += HelpMessageOpt("-shadowforkfastblockindexcandidates", _("In shadow fork mode, populate block index candidates from the active tip only during startup (default: 1)"));
@@ -485,7 +484,7 @@ std::string HelpMessage(HelpMessageMode mode)
         strUsage += HelpMessageOpt("-shadowforkinstantmining", _("In shadow fork mode, skip local proof-of-work search and proof-of-work verification for locally submitted or disk-verified blocks (default: 1)"));
         strUsage += HelpMessageOpt("-shadowforksuppressibdlogs", _("In shadow fork mode, suppress per-block UpdateTip logs during initial block download (default: 1)"));
         strUsage += HelpMessageOpt("-shadowforkskipversionbitswarnings", _("In shadow fork mode, skip UpdateTip versionbits and unexpected-version warning scans on the inherited block index (default: 1)"));
-        strUsage += HelpMessageOpt("-shadowforkusesnapshot", _("Use the global shadow fork block-index snapshot during shadow fork startup when available (default: 1)"));
+        strUsage += HelpMessageOpt("-shadowforkusesnapshot", _("Experimental: load the block index lazily from the global shadow fork snapshot when available; not used for instances with -shadowforkheight. Known issues; see doc/shadowfork.md (default: 0)"));
         strUsage += HelpMessageOpt("-shadowforksnapshotroot=<dir>", _("Root directory for shared shadow fork snapshots; defaults to the nearest ancestor shadow-snapshots directory or <datadir>/shadow-snapshots"));
         strUsage += HelpMessageOpt("-shadowforksnapshotwindow=<n>", _("Eagerly load the newest <n> active-chain block-index entries from the snapshot at startup, lazily loading older active-chain entries on demand (default: 8192)"));
         strUsage += HelpMessageOpt("-shadowforkstartupcut", _("In shadow fork mode, cut the active chain to -shadowforkheight during startup instead of requiring external invalidateblock rollback (default: 1)"));
@@ -1668,6 +1667,22 @@ bool AppInitMain(boost::thread_group& threadGroup, CScheduler& scheduler)
                     }
                 }
 
+                if (chainparams.GetConsensus(0).fShadowForkMode) {
+                    uiInterface.InitMessage(_("Applying shadow fork height..."));
+                    bool fReloadIndex = false;
+                    if (!ApplyShadowForkStartupCut(chainparams, fReloadIndex)) {
+                        strLoadError = _("Unable to apply requested shadow fork height");
+                        break;
+                    }
+                    if (fReloadIndex) {
+                        UnloadBlockIndex();
+                        if (!LoadBlockIndex(chainparams)) {
+                            strLoadError = _("Error loading block database");
+                            break;
+                        }
+                    }
+                }
+
                 uiInterface.InitMessage(_("Verifying blocks..."));
                 if (fHavePruned && GetArg("-checkblocks", DEFAULT_CHECKBLOCKS) > MIN_BLOCKS_TO_KEEP) {
                     LogPrintf("Prune: pruned datadir may not have more than %d blocks; only checking available blocks",
@@ -1686,18 +1701,17 @@ bool AppInitMain(boost::thread_group& threadGroup, CScheduler& scheduler)
                     }
                 }
 
-                if (!CVerifyDB().VerifyDB(chainparams, pcoinsdbview, GetArg("-checklevel", DEFAULT_CHECKLEVEL),
+                int nCheckLevel = GetArg("-checklevel", DEFAULT_CHECKLEVEL);
+                if (chainparams.GetConsensus(0).fShadowForkMode && nCheckLevel > 2 && ShadowForkTrustedCutApplied()) {
+                    // A trusted cut keeps source-chain UTXO state above the cut,
+                    // so undo-replay checks (levels 3+) cannot pass there.
+                    LogPrintf("Shadow fork trusted cut: limiting -checklevel to 2\n");
+                    nCheckLevel = 2;
+                }
+                if (!CVerifyDB().VerifyDB(chainparams, pcoinsdbview, nCheckLevel,
                               GetArg("-checkblocks", DEFAULT_CHECKBLOCKS))) {
                     strLoadError = _("Corrupted block database detected");
                     break;
-                }
-
-                if (chainparams.GetConsensus(0).fShadowForkMode) {
-                    uiInterface.InitMessage(_("Applying shadow fork height..."));
-                    if (!ApplyShadowForkStartupCut(chainparams)) {
-                        strLoadError = _("Unable to apply requested shadow fork height");
-                        break;
-                    }
                 }
             } catch (const std::exception& e) {
                 if (fDebug) LogPrintf("%s\n", e.what());

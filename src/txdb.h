@@ -79,6 +79,42 @@ public:
     uint256 GetBestBlock() const;
     bool BatchWrite(CCoinsMap &mapCoins, const uint256 &hashBlock);
     CCoinsViewCursor *Cursor() const;
+    //! Make all earlier (unsynced) writes durable.
+    bool Sync() { return db.Sync(); }
+};
+
+/**
+ * Persisted state of a shadow fork startup cut (see ApplyShadowForkStartupCut).
+ * PENDING: the cut has started; APPLIED: chainstate is at the target and every
+ * block-index entry above the cut height has been erased.
+ */
+struct ShadowForkCutRecord
+{
+    static const uint8_t PENDING = 1;
+    static const uint8_t APPLIED = 2;
+    static const uint8_t ORDINARY = 1;
+    static const uint8_t TRUSTED = 2;
+
+    uint8_t nVersion;
+    uint8_t nState;
+    uint8_t nMode;
+    int32_t nHeight;
+    uint256 hashTarget;
+    uint256 hashSourceTip;
+
+    ShadowForkCutRecord() : nVersion(1), nState(0), nMode(0), nHeight(-1) {}
+
+    ADD_SERIALIZE_METHODS;
+
+    template <typename Stream, typename Operation>
+    inline void SerializationOp(Stream& s, Operation ser_action) {
+        READWRITE(nVersion);
+        READWRITE(nState);
+        READWRITE(nMode);
+        READWRITE(nHeight);
+        READWRITE(hashTarget);
+        READWRITE(hashSourceTip);
+    }
 };
 
 /** Specialization of CCoinsViewCursor to iterate over a CCoinsViewDB */
@@ -127,6 +163,15 @@ public:
     bool WriteFlagInt(const std::string &name, int nValue, bool fSync = false);
     bool ReadFlagInt(const std::string &name, int &nValue);
     bool LoadBlockIndexGuts(std::function<CBlockIndex*(const uint256&)> insertBlockIndex);
+    bool HaveShadowForkCut();
+    bool ReadShadowForkCut(ShadowForkCutRecord& record);
+    bool WriteShadowForkCut(const ShadowForkCutRecord& record);
+    /**
+     * Erase every block-index record with nHeight > nHeight, scanning the
+     * database directly (not mapBlockIndex). Erases in synced batches of at
+     * most nBatchSize; afterBatch runs after each batch. Idempotent.
+     */
+    bool PurgeBlockIndexAboveHeight(int nHeight, size_t nBatchSize, size_t& nErased, std::function<void()> afterBatch);
 };
 
 #endif // BITCOIN_TXDB_H

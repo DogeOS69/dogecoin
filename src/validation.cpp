@@ -113,13 +113,6 @@ namespace {
         return params.GetConsensus(0).fShadowForkMode && GetBoolArg(arg, true);
     }
 
-    bool IsTrustedShadowForkStartupCutRequested(const CChainParams& params)
-    {
-        return params.GetConsensus(0).fShadowForkMode &&
-            GetBoolArg("-shadowforktruststartupcut", false) &&
-            GetBoolArg("-shadowforkstartupcut", true) &&
-            ShadowForkHeightFromCommandLine() > 0;
-    }
 
     bool IsShadowForkInstantMiningEnabled(const Consensus::Params& consensusParams)
     {
@@ -340,6 +333,7 @@ CBlockIndex* FindForkInGlobalIndex(const CChain& chain, const CBlockLocator& loc
 }
 
 CCoinsViewCache *pcoinsTip = NULL;
+CCoinsViewDB *pcoinsdbview = NULL;
 CBlockTreeDB *pblocktree = NULL;
 
 enum FlushStateMode {
@@ -3839,43 +3833,6 @@ static void TrackLoadedBlockIndexEntry(CBlockIndex* pindex, bool fShadowForkFast
     }
 }
 
-static size_t RemoveLoadedBlockIndexEntriesAboveHeight(int height, bool fKeepActiveChain = false)
-{
-    std::vector<BlockMap::iterator> entries_to_remove;
-    for (BlockMap::iterator it = mapBlockIndex.begin(); it != mapBlockIndex.end(); ++it) {
-        if (it->second != NULL &&
-            it->second->nHeight > height &&
-            (!fKeepActiveChain || !chainActive.Contains(it->second))) {
-            entries_to_remove.push_back(it);
-        }
-    }
-
-    for (std::vector<BlockMap::iterator>::iterator it = entries_to_remove.begin(); it != entries_to_remove.end(); ++it) {
-        CBlockIndex* pindex = (*it)->second;
-
-        setBlockIndexCandidates.erase(pindex);
-        setDirtyBlockIndex.erase(pindex);
-        gFailedBlocks.erase(pindex);
-        if (pindexBestInvalid == pindex) {
-            pindexBestInvalid = NULL;
-        }
-
-        for (std::multimap<CBlockIndex*, CBlockIndex*>::iterator linked_it = mapBlocksUnlinked.begin();
-             linked_it != mapBlocksUnlinked.end();) {
-            if (linked_it->first == pindex || linked_it->second == pindex) {
-                mapBlocksUnlinked.erase(linked_it++);
-            } else {
-                ++linked_it;
-            }
-        }
-
-        mapBlockIndex.erase(*it);
-        delete pindex;
-    }
-
-    return entries_to_remove.size();
-}
-
 static void LoadBlockTreeFlags()
 {
     fHavePruned = false;
@@ -4229,7 +4186,7 @@ static bool TryLoadShadowForkSnapshot(const CChainParams& chainparams)
     const bool fShadowForkFastCandidates =
         IsShadowForkOptimizationEnabled(chainparams, "-shadowforkfastblockindexcandidates");
 
-    if (!chainparams.GetConsensus(0).fShadowForkMode || !GetBoolArg("-shadowforkusesnapshot", true)) {
+    if (!chainparams.GetConsensus(0).fShadowForkMode || !GetBoolArg("-shadowforkusesnapshot", false)) {
         return false;
     }
     LOCK(cs_main);
@@ -4547,41 +4504,94 @@ bool static LoadBlockIndexDBFromLevelDB(const CChainParams& chainparams)
     return true;
 }
 
+/**
+ * Check a shadow fork cut record against this run's arguments, and finish a
+ * pending cut whose chainstate already reached the target: make the
+ * chainstate durable, erase every block-index record above the cut height
+ * straight from the database, then mark the cut applied. Runs before the
+ * block index is loaded, so a partially erased index is never read.
+ */
+static bool PrepareShadowForkCutBeforeLoad(const CChainParams& chainparams, bool& fHaveRecord)
+{
+    fHaveRecord = false;
+    const bool fLegacyMarker = pblocktree->ExistsFlag(SHADOWFORK_TRUSTED_STARTUP_CUT_FLAG) ||
+        pblocktree->ExistsFlag(SHADOWFORK_TRUSTED_STARTUP_CUT_HEIGHT_FLAG);
+    const bool fShadowForkMode = chainparams.GetConsensus(0).fShadowForkMode;
+    if (!fShadowForkMode) {
+        if (fLegacyMarker || pblocktree->HaveShadowForkCut()) {
+            return error("%s: this block database belongs to a shadow fork instance and cannot be loaded without -shadowfork", __func__);
+        }
+        return true;
+    }
+    if (fLegacyMarker) {
+        return error("%s: this shadow fork datadir was cut by an older binary (legacy trusted-cut marker); recreate the instance from the source datadir", __func__);
+    }
+    if (!pblocktree->HaveShadowForkCut()) {
+        return true;
+    }
+    ShadowForkCutRecord record;
+    if (!pblocktree->ReadShadowForkCut(record) || record.nVersion != 1 ||
+        (record.nState != ShadowForkCutRecord::PENDING && record.nState != ShadowForkCutRecord::APPLIED) ||
+        (record.nMode != ShadowForkCutRecord::ORDINARY && record.nMode != ShadowForkCutRecord::TRUSTED) ||
+        record.nHeight < 0) {
+        return error("%s: shadow fork cut record is unreadable; recreate the instance", __func__);
+    }
+    fHaveRecord = true;
+
+    const int64_t requested_height = ShadowForkHeightFromCommandLine();
+    const bool fTrustedRequested = GetBoolArg("-shadowforktruststartupcut", false);
+    const bool fTrustedRecord = record.nMode == ShadowForkCutRecord::TRUSTED;
+    if (requested_height >= 0 && requested_height != record.nHeight) {
+        return error("%s: this shadow fork datadir was cut at height %d; -shadowforkheight=%d does not match. Use the same height (or omit it), or recreate the instance",
+            __func__, record.nHeight, requested_height);
+    }
+    if (fTrustedRequested != fTrustedRecord) {
+        return error("%s: this shadow fork datadir was cut %s -shadowforktruststartupcut; restart %s it, or recreate the instance",
+            __func__, fTrustedRecord ? "with" : "without", fTrustedRecord ? "with" : "without");
+    }
+
+    if (record.nState == ShadowForkCutRecord::PENDING && pcoinsTip->GetBestBlock() == record.hashTarget) {
+        if (!pcoinsdbview->Sync()) {
+            return error("%s: failed to sync the chainstate before erasing inherited blocks", __func__);
+        }
+        ShadowForkTestCrashPoint("after-sync");
+        size_t nErased = 0;
+        const size_t nBatch = static_cast<size_t>(std::max<int64_t>(1, GetArg("-shadowforkcutpurgebatch", 10000)));
+        if (!pblocktree->PurgeBlockIndexAboveHeight(record.nHeight, nBatch, nErased,
+                []() { ShadowForkTestCrashPoint("mid-purge"); })) {
+            return error("%s: failed to erase inherited block index entries above height %d", __func__, record.nHeight);
+        }
+        ShadowForkTestCrashPoint("before-applied");
+        record.nState = ShadowForkCutRecord::APPLIED;
+        if (!pblocktree->WriteShadowForkCut(record)) {
+            return error("%s: failed to mark the shadow fork cut applied", __func__);
+        }
+        LogPrintf("%s: shadow fork cut to height %d applied; erased %u inherited block index entries above it\n",
+            __func__, record.nHeight, (unsigned int)nErased);
+    }
+    return true;
+}
+
 bool static LoadBlockIndexDB(const CChainParams& chainparams)
 {
-    bool fTrustedStartupCutDatadir = false;
-    const bool fTrustedStartupCutFlagExists = pblocktree->ExistsFlag(SHADOWFORK_TRUSTED_STARTUP_CUT_FLAG);
-    const bool fTrustedStartupCutHeightExists = pblocktree->ExistsFlag(SHADOWFORK_TRUSTED_STARTUP_CUT_HEIGHT_FLAG);
-    if (fTrustedStartupCutFlagExists) {
-        if (!pblocktree->ReadFlag(SHADOWFORK_TRUSTED_STARTUP_CUT_FLAG, fTrustedStartupCutDatadir)) {
-            return error("%s: trusted shadow fork startup-cut marker is corrupted; rebuild the datadir", __func__);
-        }
-    }
-    if (!fTrustedStartupCutDatadir && fTrustedStartupCutHeightExists) {
-        return error("%s: trusted shadow fork startup-cut height marker exists without an active marker; rebuild the datadir",
-            __func__);
-    }
-    if (fTrustedStartupCutDatadir) {
-        int trusted_cut_height = -1;
-        if (!fTrustedStartupCutHeightExists ||
-            !pblocktree->ReadFlagInt(SHADOWFORK_TRUSTED_STARTUP_CUT_HEIGHT_FLAG, trusted_cut_height) ||
-            trusted_cut_height <= 0) {
-            return error("%s: trusted shadow fork startup-cut height marker is missing, corrupted, or non-positive; rebuild the datadir",
-                __func__);
-        }
-        if (!IsTrustedShadowForkStartupCutRequested(chainparams) ||
-            ShadowForkHeightFromCommandLine() != trusted_cut_height) {
-            return error("%s: datadir contains a chainstate marker written by -shadowforktruststartupcut at height %d; restart with -shadowfork, -shadowforkstartupcut, -shadowforktruststartupcut, and -shadowforkheight=%d, or rebuild the datadir",
-                __func__, trusted_cut_height, trusted_cut_height);
-        }
+    bool fHaveCutRecord = false;
+    if (!PrepareShadowForkCutBeforeLoad(chainparams, fHaveCutRecord)) {
+        return false;
     }
 
     if (chainparams.GetConsensus(0).fShadowForkMode) {
-        if (TryLoadShadowForkSnapshot(chainparams)) {
+        // The block-index snapshot describes the uncut source chain, so it is
+        // only usable for instances that fork at the loaded tip.
+        if (fHaveCutRecord || ShadowForkHeightFromCommandLine() >= 0) {
+            if (GetBoolArg("-shadowforkusesnapshot", false)) {
+                LogPrintf("%s: not using the shadow fork block-index snapshot: this instance has a startup cut\n", __func__);
+            }
+        } else if (TryLoadShadowForkSnapshot(chainparams)) {
             return true;
+        } else {
+            // Discard any partial lazy state before the full blocks/index scan.
+            UnloadBlockIndex();
         }
-        // Discard any partial lazy state before the full blocks/index scan.
-        UnloadBlockIndex();
     }
     return LoadBlockIndexDBFromLevelDB(chainparams);
 }
@@ -4838,246 +4848,119 @@ void ShadowForkTestCrashPoint(const char* name)
     }
 }
 
-bool ApplyShadowForkStartupCut(const CChainParams& chainparams)
+bool ApplyShadowForkStartupCut(const CChainParams& chainparams, bool& fReloadIndex)
 {
+    fReloadIndex = false;
     LOCK(cs_main);
 
-    if (!chainparams.GetConsensus(0).fShadowForkMode ||
-        !GetBoolArg("-shadowforkstartupcut", true)) {
+    if (!chainparams.GetConsensus(0).fShadowForkMode) {
         return true;
     }
 
-    const int64_t requested_height = ShadowForkHeightFromCommandLine();
-    if (requested_height < 0) {
-        LogPrintf("%s: no -shadowforkheight requested; keeping loaded source tip height=%d\n",
-            __func__, chainActive.Height());
-        return true;
-    }
-    if (chainActive.Tip() == NULL) {
-        return error("%s: chainActive tip is null", __func__);
-    }
-    if (pcoinsTip == NULL) {
-        return error("%s: coins tip is null", __func__);
-    }
-    if (requested_height > chainActive.Height()) {
-        return error("%s: requested shadow fork height %d is above loaded source height %d",
-            __func__, requested_height, chainActive.Height());
+    ShadowForkCutRecord record;
+    if (pblocktree->HaveShadowForkCut()) {
+        if (!pblocktree->ReadShadowForkCut(record)) {
+            return error("%s: shadow fork cut record is unreadable; recreate the instance", __func__);
+        }
+        if (record.nState == ShadowForkCutRecord::APPLIED) {
+            LogPrintf("%s: shadow fork cut to height %d (%s) already applied; keeping the active tip at height %d\n",
+                __func__, record.nHeight, record.hashTarget.ToString(), chainActive.Height());
+            return true;
+        }
+        LogPrintf("%s: resuming interrupted shadow fork cut to height %d\n", __func__, record.nHeight);
+    } else {
+        if (!GetBoolArg("-shadowforkstartupcut", true)) {
+            return true;
+        }
+        const int64_t requested_height = ShadowForkHeightFromCommandLine();
+        if (requested_height < 0) {
+            LogPrintf("%s: no -shadowforkheight requested; keeping loaded source tip height=%d\n",
+                __func__, chainActive.Height());
+            return true;
+        }
+        CBlockIndex* loaded_tip = chainActive.Tip();
+        if (loaded_tip == NULL) {
+            return error("%s: chainActive tip is null", __func__);
+        }
+        if (requested_height > loaded_tip->nHeight) {
+            return error("%s: requested shadow fork height %d is above loaded source height %d",
+                __func__, requested_height, loaded_tip->nHeight);
+        }
+        record.nState = ShadowForkCutRecord::PENDING;
+        record.nMode = GetBoolArg("-shadowforktruststartupcut", false) ? ShadowForkCutRecord::TRUSTED : ShadowForkCutRecord::ORDINARY;
+        record.nHeight = static_cast<int32_t>(requested_height);
+        record.hashTarget = chainActive[record.nHeight]->GetBlockHash();
+        record.hashSourceTip = loaded_tip->GetBlockHash();
+        if (!pblocktree->WriteShadowForkCut(record)) {
+            return error("%s: failed to write shadow fork cut record", __func__);
+        }
+        LogPrintf("%s: starting %s shadow fork cut from height=%d hash=%s to height=%d hash=%s\n",
+            __func__, record.nMode == ShadowForkCutRecord::TRUSTED ? "trusted" : "ordinary",
+            loaded_tip->nHeight, record.hashSourceTip.ToString(), record.nHeight, record.hashTarget.ToString());
+        ShadowForkTestCrashPoint("after-pending");
     }
 
-    CBlockIndex* target = chainActive[static_cast<int>(requested_height)];
-    if (target == NULL) {
-        return error("%s: failed to load active-chain entry at requested shadow fork height %d",
-            __func__, requested_height);
-    }
-
-    CBlockIndex* loaded_tip = chainActive.Tip();
-    const int old_window_start_height = chainActive.WindowStartHeight();
-    const int loaded_height = loaded_tip->nHeight;
-    const uint256 loaded_hash = loaded_tip->GetBlockHash();
-    const uint256 old_coins_best = pcoinsTip->GetBestBlock();
-    const bool fTrustedStartupCut = GetBoolArg("-shadowforktruststartupcut", false);
-    bool fTrustedStartupCutDatadir = false;
-    if (fTrustedStartupCut && pblocktree->ExistsFlag(SHADOWFORK_TRUSTED_STARTUP_CUT_FLAG)) {
-        if (!pblocktree->ReadFlag(SHADOWFORK_TRUSTED_STARTUP_CUT_FLAG, fTrustedStartupCutDatadir)) {
-            return error("%s: trusted shadow fork startup-cut marker is corrupted; rebuild the datadir", __func__);
-        }
-        if (fTrustedStartupCutDatadir) {
-            int trusted_cut_height = -1;
-            if (!pblocktree->ReadFlagInt(SHADOWFORK_TRUSTED_STARTUP_CUT_HEIGHT_FLAG, trusted_cut_height) ||
-                trusted_cut_height != requested_height) {
-                return error("%s: trusted shadow fork startup-cut marker height does not match requested height %d; rebuild the datadir",
-                    __func__, requested_height);
-            }
-        }
-    }
-    if (requested_height == loaded_height) {
-        if (old_coins_best != target->GetBlockHash()) {
-            return error("%s: active tip already at requested height %d but coins best is %s, expected %s; refusing unsafe shadow fork cut",
-                __func__, requested_height, old_coins_best.ToString(), target->GetBlockHash().ToString());
-        }
-        if (fTrustedStartupCut && !fTrustedStartupCutDatadir) {
-            const bool fWroteHeight = pblocktree->WriteFlagInt(SHADOWFORK_TRUSTED_STARTUP_CUT_HEIGHT_FLAG, target->nHeight, true);
-            const bool fWroteMarker = fWroteHeight && pblocktree->WriteFlag(SHADOWFORK_TRUSTED_STARTUP_CUT_FLAG, true, true);
-            if (!fWroteHeight || !fWroteMarker) {
-                const bool fErasedHeight = pblocktree->EraseFlag(SHADOWFORK_TRUSTED_STARTUP_CUT_HEIGHT_FLAG, true);
-                const bool fErasedMarker = pblocktree->EraseFlag(SHADOWFORK_TRUSTED_STARTUP_CUT_FLAG, true);
-                return error("%s: failed to mark datadir as using trusted shadow fork startup cut%s%s",
-                    __func__,
-                    fErasedHeight ? "" : "; also failed to erase partial trusted-cut height marker",
-                    fErasedMarker ? "" : "; also failed to erase partial trusted-cut active marker");
-            }
-        }
-        LogPrintf("%s: loaded source tip already matches requested shadow fork height %d (%s); trusted startup cut has no inherited blocks to skip on this run\n",
-            __func__, requested_height, target->GetBlockHash().ToString());
-        return true;
+    // PENDING: bring the chainstate to the target. A cut whose chainstate
+    // already reached the target was finished while loading the block index.
+    CBlockIndex* target = LookupBlockIndex(record.hashTarget);
+    CBlockIndex* source_tip = LookupBlockIndex(record.hashSourceTip);
+    CBlockIndex* best = chainActive.Tip();
+    if (target == NULL || source_tip == NULL || best == NULL ||
+        target->nHeight != record.nHeight || source_tip->GetAncestor(record.nHeight) != target) {
+        return error("%s: shadow fork cut record does not match the block index; recreate the instance", __func__);
     }
 
     CValidationState state;
-    if (fTrustedStartupCut) {
-        const auto restore_loaded_tip = [&]() {
-            if (g_shadowfork_lazy_block_index.enabled) {
-                chainActive.SetTipWindow(loaded_tip, old_window_start_height);
-            } else {
-                chainActive.SetTip(loaded_tip);
-            }
-        };
-        const uint256 target_hash = target->GetBlockHash();
-        const bool fCoinsAlreadyAtTarget = old_coins_best == target_hash;
-        const bool fCoinsAtLoadedTip = old_coins_best == loaded_hash;
-        if (!fCoinsAlreadyAtTarget && !fCoinsAtLoadedTip) {
-            return error("%s: trusted shadow fork cut requires coins best to match either loaded source tip %s or requested target %s, got %s",
-                __func__, loaded_hash.ToString(), target_hash.ToString(), old_coins_best.ToString());
+    if (record.nMode == ShadowForkCutRecord::TRUSTED) {
+        if (best != source_tip && best != target) {
+            return error("%s: trusted shadow fork cut expects the chainstate at the source tip or the target, found %s; recreate the instance",
+                __func__, best->GetBlockHash().ToString());
         }
-        if (fTrustedStartupCutDatadir && loaded_height > requested_height) {
-            if (!chainActive.Contains(target)) {
-                return error("%s: trusted shadow fork datadir is already marked but loaded active chain does not contain requested height %d",
-                    __func__, requested_height);
-            }
-            pindexBestHeader = loaded_tip;
-            const size_t removed_above_cut = RemoveLoadedBlockIndexEntriesAboveHeight(target->nHeight, true);
-            if (fCoinsAlreadyAtTarget) {
-                if (g_shadowfork_lazy_block_index.enabled) {
-                    chainActive.SetTipWindow(target, target->nHeight);
-                    g_shadowfork_lazy_block_index.active_tip_height = target->nHeight;
-                    g_shadowfork_lazy_block_index.eager_base_height = target->nHeight;
-                } else {
-                    chainActive.SetTip(target);
-                }
-            }
-            setBlockIndexCandidates.clear();
-            setBlockIndexCandidates.insert(loaded_tip);
-            mempool.AddTransactionsUpdated(1);
-            cvBlockChange.notify_all();
-            LogPrintf("%s: trusted shadow fork startup cut was already applied at height=%d; keeping loaded above-cut candidate height=%d hash=%s with coins best %s and removed %u non-active above-cut block index entries\n",
-                __func__, target->nHeight, loaded_tip->nHeight, loaded_hash.ToString(),
-                old_coins_best.ToString(),
-                static_cast<unsigned int>(removed_above_cut));
-            return true;
+        LogPrintf("WARNING: %s: trusted shadow fork cut moves the chainstate best block from height %d to %d without disconnecting blocks; "
+            "UTXO contents keep the source-chain state above the cut. Only for isolated test runtimes.\n",
+            __func__, best->nHeight, target->nHeight);
+        pcoinsTip->SetBestBlock(record.hashTarget);
+        chainActive.SetTip(target);
+    } else {
+        if (best->nHeight < target->nHeight || best->GetAncestor(target->nHeight) != target ||
+            source_tip->GetAncestor(best->nHeight) != best) {
+            return error("%s: chainstate best block %s is not between the shadow fork cut target and the recorded source tip; recreate the instance",
+                __func__, best->GetBlockHash().ToString());
         }
-
-        LogPrintf("WARNING: %s: applying trusted shadow fork startup cut from height=%d hash=%s to height=%d hash=%s without disconnecting %d inherited source blocks; the persisted chainstate best-block marker will point at the fork height while UTXO contents remain trusted prepared-volume test state reflecting creates/spends from source-chain blocks above the cut. Do not use this mode on nodes connected to real networks.\n",
-            __func__, loaded_height, loaded_hash.ToString(), target->nHeight,
-            target_hash.ToString(), loaded_height - target->nHeight);
-
-        if (g_shadowfork_lazy_block_index.enabled) {
-            chainActive.SetTipWindow(target, target->nHeight);
-        } else {
-            // Without the lazy snapshot loader, ancestor lookups below the cut
-            // must remain backed by the eagerly populated in-memory chain.
-            chainActive.SetTip(target);
-        }
-        bool fWroteMarkersThisRun = false;
-        if (!fTrustedStartupCutDatadir) {
-            const bool fWroteHeight = pblocktree->WriteFlagInt(SHADOWFORK_TRUSTED_STARTUP_CUT_HEIGHT_FLAG, target->nHeight, true);
-            const bool fWroteMarker = fWroteHeight && pblocktree->WriteFlag(SHADOWFORK_TRUSTED_STARTUP_CUT_FLAG, true, true);
-            fWroteMarkersThisRun = fWroteHeight && fWroteMarker;
-            if (!fWroteMarkersThisRun) {
-                const bool fErasedHeight = pblocktree->EraseFlag(SHADOWFORK_TRUSTED_STARTUP_CUT_HEIGHT_FLAG, true);
-                const bool fErasedMarker = pblocktree->EraseFlag(SHADOWFORK_TRUSTED_STARTUP_CUT_FLAG, true);
-                restore_loaded_tip();
-                return error("%s: failed to mark datadir as using trusted shadow fork startup cut%s%s",
-                    __func__,
-                    fErasedHeight ? "" : "; also failed to erase partial trusted-cut height marker",
-                    fErasedMarker ? "" : "; also failed to erase partial trusted-cut active marker");
+        int disconnected = 0;
+        while (chainActive.Height() > target->nHeight) {
+            if (!DisconnectTip(state, chainparams, true)) {
+                return error("%s: failed to disconnect inherited source block at height %d: %s",
+                    __func__, chainActive.Height(), FormatStateMessage(state));
+            }
+            if (++disconnected == 1 && IsShadowForkTestFailpoint("mid-disconnect")) {
+                FlushStateToDisk(state, FLUSH_STATE_ALWAYS);
+                ShadowForkTestCrashPoint("mid-disconnect");
             }
         }
-        if (!fCoinsAlreadyAtTarget) {
-            pcoinsTip->SetBestBlock(target_hash);
-        }
-        if (!FlushStateToDisk(state, FLUSH_STATE_ALWAYS)) {
-            bool fCleanupOk = true;
-            if (!fCoinsAlreadyAtTarget) {
-                pcoinsTip->SetBestBlock(old_coins_best);
-            }
-            if (fWroteMarkersThisRun) {
-                const bool fErasedHeight = pblocktree->EraseFlag(SHADOWFORK_TRUSTED_STARTUP_CUT_HEIGHT_FLAG, true);
-                const bool fErasedMarker = pblocktree->EraseFlag(SHADOWFORK_TRUSTED_STARTUP_CUT_FLAG, true);
-                fCleanupOk = fErasedHeight && fErasedMarker;
-                if (!fCleanupOk) {
-                    LogPrintf("%s: failed to fully erase trusted shadow fork startup-cut markers after chainstate flush failure; erased_height=%d erased_marker=%d; datadir may fail closed on the next start\n",
-                        __func__, fErasedHeight ? 1 : 0, fErasedMarker ? 1 : 0);
-                } else {
-                    LogPrintf("%s: erased trusted shadow fork startup-cut markers after chainstate flush failure\n",
-                        __func__);
-                }
-            }
-            restore_loaded_tip();
-            return error("%s: failed to flush trusted shadow fork chainstate marker after startup cut%s",
-                __func__, fCleanupOk ? "" : "; marker cleanup also failed and the datadir may fail closed on the next start");
-        }
-
-        pindexBestHeader = target;
-        if (g_shadowfork_lazy_block_index.enabled) {
-            g_shadowfork_lazy_block_index.active_tip_height = target->nHeight;
-            g_shadowfork_lazy_block_index.eager_base_height = target->nHeight;
-        }
-        const size_t removed_above_cut = RemoveLoadedBlockIndexEntriesAboveHeight(target->nHeight);
-
-        setBlockIndexCandidates.clear();
-        setBlockIndexCandidates.insert(target);
-        // The trusted path intentionally skips DisconnectTip's transaction
-        // removal signals and mempool resurrection because the prepared-volume
-        // UTXO set is accepted as authoritative synthetic shadowfork state.
         mempool.clear();
-        mempool.AddTransactionsUpdated(1);
-        cvBlockChange.notify_all();
-
-        LogPrintf("%s: trusted shadow fork startup cut complete; coins best now at %s (was %s); removed %u loaded above-cut block index entries\n",
-            __func__, pcoinsTip->GetBestBlock().ToString(), old_coins_best.ToString(),
-            static_cast<unsigned int>(removed_above_cut));
-        return true;
+        LogPrintf("%s: disconnected %d inherited source blocks down to height %d\n", __func__, disconnected, target->nHeight);
     }
-
-    int disconnected = 0;
-    while (chainActive.Height() > requested_height) {
-        if (!DisconnectTip(state, chainparams, true)) {
-            mempool.removeForReorg(pcoinsTip, chainActive.Height() + 1, STANDARD_LOCKTIME_VERIFY_FLAGS);
-            return error("%s: failed to disconnect inherited source block while rolling back from height %d to %d",
-                __func__, loaded_height, requested_height);
-        }
-        ++disconnected;
-    }
-
-    target = chainActive.Tip();
-    if (target == NULL || target->nHeight != requested_height) {
-        return error("%s: rollback ended at height %d, expected %d",
-            __func__, target ? target->nHeight : -1, requested_height);
-    }
-    if (pcoinsTip->GetBestBlock() != target->GetBlockHash()) {
-        return error("%s: rollback ended with coins best %s, expected %s",
-            __func__, pcoinsTip->GetBestBlock().ToString(), target->GetBlockHash().ToString());
-    }
-    if (disconnected > 0) {
-        mempool.removeForReorg(pcoinsTip, chainActive.Height() + 1, STANDARD_LOCKTIME_VERIFY_FLAGS);
+    if (pcoinsTip->GetBestBlock() != record.hashTarget) {
+        return error("%s: chainstate best block is %s after the cut, expected %s",
+            __func__, pcoinsTip->GetBestBlock().ToString(), record.hashTarget.ToString());
     }
     if (!FlushStateToDisk(state, FLUSH_STATE_ALWAYS)) {
-        return error("%s: failed to flush chainstate after shadow fork rollback", __func__);
+        return error("%s: failed to flush the chainstate after the shadow fork cut", __func__);
     }
-
-    pindexBestHeader = target;
-    if (g_shadowfork_lazy_block_index.enabled) {
-        // The prepared-volume snapshot may have been loaded at the source tip.
-        // After a startup cut, on-demand active-chain lookups must treat the
-        // requested fork height as the active ceiling; otherwise wallet locators
-        // or other lazy lookups can rediscover the inherited source tip.
-        g_shadowfork_lazy_block_index.active_tip_height = target->nHeight;
-        g_shadowfork_lazy_block_index.eager_base_height = target->nHeight;
-    }
-    const size_t removed_above_cut = RemoveLoadedBlockIndexEntriesAboveHeight(target->nHeight);
-
-    // Keep future source-chain blocks out of ActivateBestChain after the cut.
-    // Shadowfork instances mine from the requested height; they should not
-    // select the inherited source tip again just because it has more work.
-    setBlockIndexCandidates.clear();
-    setBlockIndexCandidates.insert(target);
-    mempool.AddTransactionsUpdated(1);
-    cvBlockChange.notify_all();
-
-    LogPrintf("%s: cut shadow fork active chain from height=%d hash=%s to requested height=%d hash=%s by disconnecting %d source blocks; coins best moved from %s; removed %u loaded above-cut block index entries\n",
-        __func__, loaded_height, loaded_hash.ToString(), target->nHeight,
-        target->GetBlockHash().ToString(), disconnected, old_coins_best.ToString(),
-        static_cast<unsigned int>(removed_above_cut));
+    ShadowForkTestCrashPoint("after-flush");
+    // Reloading the block index syncs the chainstate, erases the inherited
+    // entries above the cut and marks the cut applied (LoadBlockIndexDB).
+    fReloadIndex = true;
     return true;
+}
+
+bool ShadowForkTrustedCutApplied()
+{
+    LOCK(cs_main);
+    ShadowForkCutRecord record;
+    return pblocktree->HaveShadowForkCut() && pblocktree->ReadShadowForkCut(record) &&
+        record.nState == ShadowForkCutRecord::APPLIED && record.nMode == ShadowForkCutRecord::TRUSTED;
 }
 
 bool BuildShadowForkBlockIndexSnapshot(const CChainParams& chainparams)

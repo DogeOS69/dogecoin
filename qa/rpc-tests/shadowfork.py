@@ -132,9 +132,6 @@ class ShadowForkTest(BitcoinTestFramework):
         self.log.info("Testing deferred flushes still flush a critical cache...")
         self.test_deferred_flush_cache_critical()
 
-        self.log.info("Testing trusted startup cut fail-closed markers...")
-        self.test_trusted_startup_cut_fail_closed()
-
     def test_flag_validation(self):
         """Test strict -shadowfork/-shadowforkheight parsing and the capability marker."""
         assert_equal(self.nodes[0].getnetworkinfo()['shadowfork_capabilities'], 'shadowfork-flags-v2')
@@ -273,33 +270,6 @@ class ShadowForkTest(BitcoinTestFramework):
                     logs += f.read()
         if expected_text not in logs:
             raise AssertionError("missing expected startup failure %r in:\n%s" % (expected_text, logs[-4000:]))
-
-    def test_trusted_startup_cut_fail_closed(self):
-        """Test trusted startup-cut datadir markers must be reused with matching flags."""
-        node = self.nodes[0]
-        addr = node.getnewaddress()
-        node.generatetoaddress(3, addr)
-
-        stop_node(node, 0)
-        self.nodes[0] = start_node(0, self.options.tmpdir, ["-shadowforkheight=1"])
-        stop_node(self.nodes[0], 0)
-
-        self.nodes[0] = start_node(0, self.options.tmpdir, ["-shadowforkheight=1", "-shadowforktruststartupcut=1"], stderr=subprocess.DEVNULL)
-        stop_node(self.nodes[0], 0)
-
-        expected = "datadir contains a chainstate marker written by -shadowforktruststartupcut"
-        self.assert_node_start_fails(["-shadowforkheight=1"], expected)
-        self.assert_node_start_fails(["-shadowforkheight=2", "-shadowforktruststartupcut=1"], expected)
-
-        self.nodes[0] = start_node(0, self.options.tmpdir, ["-shadowforkheight=1", "-shadowforktruststartupcut=1"], stderr=subprocess.DEVNULL)
-        node = self.nodes[0]
-        post_cut_addr = node.getnewaddress()
-        post_cut_block = node.generatetoaddress(1, post_cut_addr)[0]
-        assert_equal(node.getbestblockhash(), post_cut_block)
-
-        stop_node(node, 0)
-        self.nodes[0] = start_node(0, self.options.tmpdir, ["-shadowforkheight=1", "-shadowforktruststartupcut=1"], stderr=subprocess.DEVNULL)
-        assert_equal(self.nodes[0].getbestblockhash(), post_cut_block)
 
     def test_trivial_mining(self):
         """Test that mining works with trivial PoW."""

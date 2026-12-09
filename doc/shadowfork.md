@@ -67,7 +67,7 @@ Without the copy, the node starts a fresh chain from the source genesis.
 |---|---|
 | `-shadowfork` | Enable shadow mode. Strict boolean: `-shadowfork`, `=1`, `=0`, `-noshadowfork`. Any other value is an error. In particular the old `-shadowfork=<height>` form fails with a migration hint. |
 | `-shadowforkchain=main\|test\|regtest` | Source chain whose data, genesis, address prefixes and current consensus rules are inherited (default `main`). |
-| `-shadowforkheight=<n>` | Cut the loaded source chain back to height `n` at startup (`0` = genesis). Omit to fork at the loaded tip. Requires `-shadowfork`. |
+| `-shadowforkheight=<n>` | Cut the loaded source chain back to height `n` on first start (`0` = genesis). Omit to fork at the loaded tip. Requires `-shadowfork`. See [Startup cut](#startup-cut). |
 | `-shadowforkmaturity=<n>` | Coinbase maturity on the shadow chain (default 1). |
 
 Block files are read and written with the source chain's disk magic, so the
@@ -105,24 +105,59 @@ startup error. So is passing `-bind`, `-whitebind`, `-externalip`,
 
 New source-chain blocks are fed to a shadow node over RPC (`submitblock`).
 
-### Startup performance options (dev/testing)
+### Startup cut
 
-These are for large mainnet/testnet copies. See `dogecoind -help-debug`.
-They include:
-- block-index snapshots (`-buildshadowforksnapshot`, `-shadowforkusesnapshot`,
-  `-shadowforksnapshotroot`, `-shadowforksnapshotwindow`);
-- startup cut (`-shadowforkstartupcut`, `-shadowforktruststartupcut`);
-- wallet shortcuts (`-shadowforkskipwalletrescan`,
-  `-shadowforkmemoryonlywallet`);
-- flush and logging toggles.
+With `-shadowforkheight=<n>`, the first start disconnects the copied chain
+back to height `n` and then **erases every inherited block-index entry above
+`n`**, including side branches. The node then behaves as if it had never seen
+those blocks. The cut is recorded in the block database:
+- Later starts keep the cut and any blocks mined since. `-shadowforkheight`
+  may be repeated with the same value or omitted. A different value is a
+  startup error.
+- The cut survives a crash at any point; the next start finishes it.
+- Inherited source blocks above `n` can be fed back with `submitblock`. They
+  are new to the node and are validated like any other block.
+- With `-txindex`, transactions of erased blocks stay in the index.
+  `getrawtransaction` still returns them with the erased `blockhash`, but
+  without confirmations.
 
-Several of these trade crash safety for startup speed. Some are being
-reworked before they are recommended for general use. Check the release notes
-of the build you run.
+`-shadowforktruststartupcut` (default off) is a faster cut for prepared test
+volumes. It moves the chainstate's best block to `n` without disconnecting
+anything, so the UTXO set keeps the source chain's state above `n`. Such a
+datadir must always be started with the flag again. Startup verification is
+limited to `-checklevel=2`, because undo checks cannot pass on that UTXO set.
+
+`-reindex`, `-reindex-chainstate` and `-prune` are refused in shadow mode.
+Reindexing would replay the inherited source blocks. To start over, recreate
+the instance from the source datadir.
+
+### Other options (dev/testing)
+
+See `dogecoind -help-debug`. They include:
+- `-shadowforkskipwalletrescan` (default on): the wallet starts at the active
+  tip without rescanning. `-rescan` overrides it.
+- `-shadowforkmemoryonlywallet` (default off): keys, labels and transactions
+  created in this session are not written to the wallet file. A wallet file
+  that would need rewriting on load is refused, and so are the
+  `-zapwallettxes`, `-salvagewallet` and `-upgradewallet` options and the
+  `backupwallet` and `removeprunedfunds` RPCs.
+- `-shadowforkdeferchainstateflush` (default on): skips routine chainstate
+  flushes; a coins cache over its limit is still flushed. Blocks connected
+  since the last flush can be lost in a crash.
+- Logging toggles.
+
+**Experimental:** block-index snapshots (`-buildshadowforksnapshot`,
+`-shadowforkusesnapshot`, `-shadowforksnapshotroot`,
+`-shadowforksnapshotwindow`) load the block index lazily for faster startup on
+large copies. They are off by default and are never used for an instance with
+a startup cut. The lazy index has known correctness issues (missing parent
+links at chunk boundaries, unchecked lookups in some RPCs), so don't rely on
+it.
 
 ## Tests
 
-With `--enable-shadowfork`, `qa/pull-tester/rpc-tests.py` runs `shadowfork.py`.
+With `--enable-shadowfork`, `qa/pull-tester/rpc-tests.py` runs `shadowfork.py`
+and `shadowfork_cut.py`.
 It also offers the extended `shadowfork_integration.py`, whose source-chain
 subtests need `TESTNET_RPC_URL`. Default builds run `shadowfork_disabled.py`,
 which checks that shadow mode is rejected.
