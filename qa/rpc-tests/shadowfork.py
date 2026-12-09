@@ -105,9 +105,6 @@ class ShadowForkTest(BitcoinTestFramework):
         self.log.info("Testing memory-only wallet mode...")
         self.test_memory_only_wallet()
 
-        self.log.info("Testing trusted startup cut fail-closed markers...")
-        self.test_trusted_startup_cut_fail_closed()
-
         self.log.info("Testing shadow fork initialization...")
         self.test_shadowfork_init()
 
@@ -122,6 +119,21 @@ class ShadowForkTest(BitcoinTestFramework):
 
         self.log.info("Testing CSV/segwit are not active (consensus) while BIP68 stays mempool policy...")
         self.test_csv_segwit_not_active()
+
+        self.log.info("Testing unsupported startup options are refused...")
+        self.test_startup_refusals()
+
+        self.log.info("Testing instant mining stops on a rejected block...")
+        self.test_instant_mining_rejection()
+
+        self.log.info("Testing wallet rescan flags...")
+        self.test_wallet_rescan_flags()
+
+        self.log.info("Testing deferred flushes still flush a critical cache...")
+        self.test_deferred_flush_cache_critical()
+
+        self.log.info("Testing trusted startup cut fail-closed markers...")
+        self.test_trusted_startup_cut_fail_closed()
 
     def test_flag_validation(self):
         """Test strict -shadowfork/-shadowforkheight parsing and the capability marker."""
@@ -434,6 +446,86 @@ class ShadowForkTest(BitcoinTestFramework):
         for out in coinbase_tx['vout']:
             assert not out['scriptPubKey']['hex'].startswith('6a24aa21a9ed')
 
+
+
+    def debug_log_path(self):
+        return os.path.join(self.options.tmpdir, "node0", "shadowfork", "debug.log")
+
+    def restart_node0(self, extra_args, stderr=None):
+        stop_node(self.nodes[0], 0)
+        log_offset = os.path.getsize(self.debug_log_path())
+        self.nodes[0] = start_node(0, self.options.tmpdir, extra_args, stderr=stderr)
+        return log_offset
+
+    def debug_log_since(self, offset):
+        with open(self.debug_log_path(), encoding="utf8", errors="replace") as f:
+            f.seek(offset)
+            return f.read()
+
+    def test_startup_refusals(self):
+        """Options that would rewrite a shadow datadir or wallet file are refused at startup."""
+        stop_node(self.nodes[0], 0)
+        self.assert_node_start_fails(["-prune=550"], "-prune is not allowed in shadow fork mode")
+        for arg in ("-reindex", "-reindex-chainstate"):
+            self.assert_node_start_fails([arg], "-reindex and -reindex-chainstate are not supported in shadow fork mode")
+        for arg in ("-zapwallettxes=1", "-salvagewallet", "-upgradewallet"):
+            self.assert_node_start_fails(["-shadowforkmemoryonlywallet=1", arg],
+                                         "cannot be used with -shadowforkmemoryonlywallet")
+        self.nodes[0] = start_node(0, self.options.tmpdir, [])
+
+    def test_instant_mining_rejection(self):
+        """With instant mining, a rejected block is an RPC error, not an endless retry."""
+        self.restart_node0(["-shadowforktestfailpoint=reject-mined-block"])
+        node = self.nodes[0]
+        addr = node.getnewaddress()
+        height = node.getblockcount()
+        for auxpow in (0, 1):
+            start = time.time()
+            assert_raises_message(JSONRPCException, "ProcessNewBlock, block not accepted",
+                                  node.generatetoaddress, 1, addr, 1000000, auxpow)
+            assert time.time() - start < 30, "generatetoaddress took too long to fail"
+        self.restart_node0([])
+        assert_equal(self.nodes[0].getblockcount(), height + 2)  # the failpoint rejects after acceptance
+
+    def test_wallet_rescan_flags(self):
+        """-rescan and -shadowforkskipwalletrescan=0 are honored in shadow fork mode."""
+        skip_line = "starting at the active tip without a rescan"
+        offset = self.restart_node0([])
+        assert skip_line in self.debug_log_since(offset)
+
+        offset = self.restart_node0(["-rescan=1"])
+        log = self.debug_log_since(offset)
+        assert skip_line not in log
+        assert "Rescanning last" in log, log[-2000:]
+
+        offset = self.restart_node0(["-shadowforkskipwalletrescan=0"])
+        assert skip_line not in self.debug_log_since(offset)
+        self.restart_node0([])
+
+    def test_deferred_flush_cache_critical(self):
+        """Deferral never skips a flush when the coins cache is over its limit."""
+        offset = self.restart_node0(["-dbcache=4", "-maxmempool=5", "-debug=bench"])
+        node = self.nodes[0]
+        addr = node.getnewaddress()
+        node.generatetoaddress(5, addr)
+        critical = "FlushStateToDisk: cache-critical flush (mode=IF_NEEDED)"
+        # The 1.14 coins cache holds one entry per transaction, so build wide
+        # transactions paying random (non-wallet) keys until it overflows.
+        for _ in range(40):
+            if critical in self.debug_log_since(offset):
+                break
+            for _ in range(3):
+                tx = CTransaction()
+                for _ in range(2000):
+                    tx.vout.append(CTxOut(COIN, CScript([OP_DUP, OP_HASH160, os.urandom(20), OP_EQUALVERIFY, OP_CHECKSIG])))
+                funded = node.fundrawtransaction(bytes_to_hex_str(tx.serialize()))
+                signed = node.signrawtransaction(funded['hex'])
+                node.sendrawtransaction(signed['hex'])
+            node.generatetoaddress(1, addr)
+        log = self.debug_log_since(offset)
+        assert "FlushStateToDisk: deferred automatic shadow fork flush" in log
+        assert critical in log, "coins cache never reached its limit"
+        self.restart_node0([])
 
 if __name__ == '__main__':
     ShadowForkTest().main()

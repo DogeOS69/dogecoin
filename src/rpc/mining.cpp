@@ -165,8 +165,14 @@ UniValue generateBlocks(std::shared_ptr<CReserveScript> coinbaseScript, int nGen
             }
         }
         std::shared_ptr<const CBlock> shared_pblock = std::make_shared<const CBlock>(*pblock);
-        if (!ProcessNewBlock(Params(), shared_pblock, true, NULL, !fShadowForkInstantMining)) {
-            if (nMineAuxPow) {
+        bool fAccepted = ProcessNewBlock(Params(), shared_pblock, true, NULL, !fShadowForkInstantMining);
+        if (fAccepted && IsShadowForkTestFailpoint("reject-mined-block")) {
+            fAccepted = false;
+        }
+        if (!fAccepted) {
+            // Instant mining does no PoW search, so retrying would build the
+            // same rejected block forever.
+            if (nMineAuxPow && !fShadowForkInstantMining) {
                 continue;
             }
             else {

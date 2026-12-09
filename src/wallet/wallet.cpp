@@ -53,8 +53,10 @@ const uint32_t BIP44_COIN_TYPE = 3;
 
 static bool IsShadowForkWalletRescanSkipped()
 {
+    // An explicit -rescan always wins over the shadow fork default.
     return Params().GetConsensus(0).fShadowForkMode &&
-        GetBoolArg("-shadowforkskipwalletrescan", true);
+        GetBoolArg("-shadowforkskipwalletrescan", true) &&
+        !GetBoolArg("-rescan", false);
 }
 
 static bool IsShadowForkMemoryOnlyWallet()
@@ -3937,30 +3939,23 @@ CWallet* CWallet::CreateWalletFromFile(const std::string walletFile)
     RegisterValidationInterface(walletInstance);
 
     CBlockIndex *pindexRescan = chainActive.Tip();
-    const bool fShadowForkMode = Params().GetConsensus(chainActive.Height()).fShadowForkMode;
-    if (fShadowForkMode) {
-        // Shadowfork datadirs are cloned from an already-synced frozen base, so
-        // the wallet's persisted locator should not drive a rescan decision here.
-        LogPrintf("Shadowfork wallet init: using active tip directly and skipping locator-based rescan selection\n");
-        walletInstance->SetBestChain(GetWalletBestChainLocator());
-    } else if (GetBoolArg("-rescan", false))
+    if (GetBoolArg("-rescan", false))
         pindexRescan = chainActive.Genesis();
+    else if (IsShadowForkWalletRescanSkipped())
+    {
+        // Shadow fork datadirs are copied from an already-synced source, so
+        // by default the wallet starts at the active tip without a rescan.
+        LogPrintf("Shadow fork wallet init: starting at the active tip without a rescan (-shadowforkskipwalletrescan)\n");
+        walletInstance->SetBestChain(GetWalletBestChainLocator());
+    }
     else
     {
         CWalletDB walletdb(walletFile);
         CBlockLocator locator;
-        if (walletdb.ReadBestBlock(locator)) {
+        if (walletdb.ReadBestBlock(locator))
             pindexRescan = FindForkInGlobalIndex(chainActive, locator);
-            if (IsShadowForkWalletRescanSkipped() && pindexRescan != chainActive.Tip()) {
-                LogPrintf("Shadow fork wallet rescan skipped: wallet best fork height=%d, active tip height=%d\n",
-                    pindexRescan ? pindexRescan->nHeight : -1,
-                    chainActive.Tip() ? chainActive.Tip()->nHeight : -1);
-                pindexRescan = chainActive.Tip();
-                walletInstance->SetBestChain(GetWalletBestChainLocator());
-            }
-        } else {
+        else
             pindexRescan = chainActive.Genesis();
-        }
     }
     if (chainActive.Tip() && chainActive.Tip() != pindexRescan)
     {

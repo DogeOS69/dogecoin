@@ -276,6 +276,10 @@ bool LoadBlockIndex(const CChainParams& chainparams);
 bool BuildShadowForkBlockIndexSnapshot(const CChainParams& chainparams);
 /** In shadowfork mode, cut the active chain to -shadowfork=<height> after startup verification. */
 bool ApplyShadowForkStartupCut(const CChainParams& chainparams);
+/** Test-only: true if shadow fork mode is on and -shadowforktestfailpoint=<name>. */
+bool IsShadowForkTestFailpoint(const char* name);
+/** Test-only: simulate a crash (no shutdown, no flush) at failpoint <name>. */
+void ShadowForkTestCrashPoint(const char* name);
 /** Unload database information */
 void UnloadBlockIndex();
 /** Run an instance of the script checking thread */

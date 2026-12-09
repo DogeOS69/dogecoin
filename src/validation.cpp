@@ -46,6 +46,7 @@
 #include "warnings.h"
 
 #include <atomic>
+#include <cstdlib>
 #include <sstream>
 
 #include <boost/algorithm/string/replace.hpp>
@@ -2202,11 +2203,6 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
 bool static FlushStateToDisk(CValidationState &state, FlushStateMode mode, int nManualPruneHeight) {
     int64_t nMempoolUsage = mempool.DynamicMemoryUsage();
     const CChainParams& chainparams = Params();
-    if ((mode == FLUSH_STATE_IF_NEEDED || mode == FLUSH_STATE_PERIODIC) &&
-        IsShadowForkOptimizationEnabled(chainparams, "-shadowforkdeferchainstateflush")) {
-        LogPrint("bench", "FlushStateToDisk: deferred automatic shadow fork flush (mode=%d)\n", mode);
-        return true;
-    }
     LOCK2(cs_main, cs_LastBlockFile);
     static int64_t nLastWrite = 0;
     static int64_t nLastFlush = 0;
@@ -2254,6 +2250,17 @@ bool static FlushStateToDisk(CValidationState &state, FlushStateMode mode, int n
     bool fPeriodicFlush = mode == FLUSH_STATE_PERIODIC && nNow > nLastFlush + (int64_t)DATABASE_FLUSH_INTERVAL * 1000000;
     // Combine all conditions that result in a full cache flush.
     bool fDoFullFlush = (mode == FLUSH_STATE_ALWAYS) || fCacheLarge || fCacheCritical || fPeriodicFlush || fFlushForPrune;
+    // Shadow fork deferral skips routine automatic flushes only. A cache over
+    // its limit or a prune flush is never deferred.
+    if ((mode == FLUSH_STATE_IF_NEEDED || mode == FLUSH_STATE_PERIODIC) &&
+        !fCacheCritical && !fFlushForPrune &&
+        IsShadowForkOptimizationEnabled(chainparams, "-shadowforkdeferchainstateflush")) {
+        LogPrint("bench", "FlushStateToDisk: deferred automatic shadow fork flush (mode=%d)\n", mode);
+        return true;
+    }
+    if (fCacheCritical && chainparams.GetConsensus(0).fShadowForkMode) {
+        LogPrint("bench", "FlushStateToDisk: cache-critical flush (mode=IF_NEEDED)\n");
+    }
     // Write blocks and block index to disk.
     if (fDoFullFlush || fPeriodicWrite) {
         // Depend on nMinDiskSpace to ensure we can write block index
@@ -4814,6 +4821,21 @@ bool LoadBlockIndex(const CChainParams& chainparams)
     if (!fReindex && !LoadBlockIndexDB(chainparams))
         return false;
     return true;
+}
+
+bool IsShadowForkTestFailpoint(const char* name)
+{
+    return Params().GetConsensus(0).fShadowForkMode &&
+        GetArg("-shadowforktestfailpoint", "") == name;
+}
+
+void ShadowForkTestCrashPoint(const char* name)
+{
+    if (IsShadowForkTestFailpoint(name)) {
+        LogPrintf("Shadow fork test failpoint %s reached; exiting without shutdown\n", name);
+        fflush(stdout);
+        std::_Exit(EXIT_FAILURE);
+    }
 }
 
 bool ApplyShadowForkStartupCut(const CChainParams& chainparams)

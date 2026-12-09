@@ -983,6 +983,10 @@ bool AppInitParameterInteraction()
                     return InitError(_("-connect is not allowed in shadow fork mode (only -connect=0): P2P networking is disabled."));
             }
         }
+        if (GetArg("-prune", 0))
+            return InitError(_("-prune is not allowed in shadow fork mode."));
+        if (GetBoolArg("-reindex", false) || GetBoolArg("-reindex-chainstate", false))
+            return InitError(_("-reindex and -reindex-chainstate are not supported in shadow fork mode: they would replay inherited source-chain blocks. Recreate the instance from the source datadir instead."));
     }
 
     if (GetBoolArg("-shadowforktruststartupcut", false)) {
@@ -1002,6 +1006,10 @@ bool AppInitParameterInteraction()
     if (GetBoolArg("-shadowforkmemoryonlywallet", false)) {
         if (!chainparams.GetConsensus(0).fShadowForkMode) {
             return InitError(_("-shadowforkmemoryonlywallet requires shadow fork mode."));
+        }
+        for (const char* arg : {"-zapwallettxes", "-salvagewallet", "-upgradewallet"}) {
+            if (IsArgSet(arg))
+                return InitError(strprintf(_("%s cannot be used with -shadowforkmemoryonlywallet: it rewrites the wallet file."), arg));
         }
         const std::string warning = _("Shadow fork memory-only wallet enabled; wallet-generated state including transactions, address/account metadata, keys, keypool, and HD counters will not be persisted. Do not reuse addresses generated in this mode after restarting without -shadowforkmemoryonlywallet.");
         InitWarning(warning);
@@ -1607,6 +1615,10 @@ bool AppInitMain(boost::thread_group& threadGroup, CScheduler& scheduler)
                 delete pcoinscatcher;
                 delete pblocktree;
 
+                if (chainparams.GetConsensus(0).fShadowForkMode && (fReindex || fReindexChainState)) {
+                    // Never wipe a shadow fork datadir (see the -reindex check above).
+                    return InitError(_("Shadow fork datadirs cannot be rebuilt in place; recreate the instance from the source datadir."));
+                }
                 pblocktree = new CBlockTreeDB(nBlockTreeDBCache, false, fReindex);
                 pcoinsdbview = new CCoinsViewDB(nCoinDBCache, false, fReindex || fReindexChainState);
                 pcoinscatcher = new CCoinsViewErrorCatcher(pcoinsdbview);
@@ -1697,6 +1709,9 @@ bool AppInitMain(boost::thread_group& threadGroup, CScheduler& scheduler)
         } while (false);
 
         if (!fLoaded) {
+            if (chainparams.GetConsensus(0).fShadowForkMode) {
+                return InitError(strLoadError + ".\n" + _("Shadow fork datadirs cannot be rebuilt in place; recreate the instance from the source datadir."));
+            }
             // first suggest a reindex
             if (!fReset) {
                 bool fRet = uiInterface.ThreadSafeQuestion(
