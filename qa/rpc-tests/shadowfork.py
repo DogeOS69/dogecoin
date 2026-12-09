@@ -8,6 +8,7 @@ Test shadow fork mode functionality.
 
 Tests cover:
     - Strict flag parsing and capability marker
+    - P2P network isolation
     - Shadow fork chain initialization
     - Trivial PoW mining
     - Sentinel signature bypass
@@ -31,7 +32,9 @@ from test_framework.util import (
 )
 import os
 import logging
+import socket
 import subprocess
+import time
 from test_framework.mininode import CTransaction, CTxIn, CTxOut, COutPoint, sha256
 from test_framework.script import CScript, OP_0, OP_CHECKSIG, OP_DUP, OP_HASH160, OP_EQUALVERIFY
 from io import BytesIO
@@ -94,6 +97,9 @@ class ShadowForkTest(BitcoinTestFramework):
         self.log.info("Testing strict shadow fork flag validation...")
         self.test_flag_validation()
 
+        self.log.info("Testing P2P network isolation...")
+        self.test_network_isolation()
+
         self.log.info("Testing memory-only wallet mode...")
         self.test_memory_only_wallet()
 
@@ -123,6 +129,42 @@ class ShadowForkTest(BitcoinTestFramework):
         self.assert_node_start_fails(["-shadowforkheight=-1"], "Invalid value for -shadowforkheight")
         self.assert_node_start_fails(["-shadowforkmaturity=-1"], "Invalid value for -shadowforkmaturity")
         self.assert_node_start_fails(["-shadowforkchain=mainnet"], "Invalid value for -shadowforkchain")
+        self.nodes[0] = start_node(0, self.options.tmpdir, [])
+
+    def test_network_isolation(self):
+        """Shadow fork nodes open no P2P sockets and make no P2P connections."""
+        node = self.nodes[0]
+        plain = self.nodes[1]
+
+        # No listening P2P socket, while RPC keeps working.
+        try:
+            socket.create_connection(("127.0.0.1", p2p_port(0)), timeout=5).close()
+            raise AssertionError("shadow fork node accepted a P2P connection")
+        except ConnectionRefusedError:
+            pass
+        assert_equal(node.getnetworkinfo()['connections'], 0)
+
+        # The addnode RPC is refused outright.
+        assert_raises_message(JSONRPCException, "disabled in shadow fork mode",
+                              node.addnode, "127.0.0.1:%d" % p2p_port(1), "onetry")
+
+        # A plain regtest peer cannot connect in.
+        plain.addnode("127.0.0.1:%d" % p2p_port(0), "onetry")
+        time.sleep(2)
+        assert_equal(node.getpeerinfo(), [])
+        assert_equal(plain.getpeerinfo(), [])
+
+        # Explicitly enabling P2P features is a startup error.
+        stop_node(node, 0)
+        for args in (["-listen=1"], ["-dnsseed=1"], ["-upnp=1"], ["-listenonion=1"],
+                     ["-discover=1"], ["-bind=127.0.0.1"], ["-whitebind=127.0.0.1"],
+                     ["-externalip=127.0.0.1"], ["-seednode=127.0.0.1"],
+                     ["-addnode=127.0.0.1"], ["-connect=127.0.0.1:%d" % p2p_port(1)]):
+            self.assert_node_start_fails(args, "not allowed in shadow fork mode")
+        # -connect=0 (no outbound connections) remains accepted.
+        self.nodes[0] = start_node(0, self.options.tmpdir, ["-connect=0"])
+        assert_equal(self.nodes[0].getpeerinfo(), [])
+        stop_node(self.nodes[0], 0)
         self.nodes[0] = start_node(0, self.options.tmpdir, [])
 
     def test_shadowfork_init(self):

@@ -753,6 +753,16 @@ bool AppInitServers(boost::thread_group& threadGroup)
 // Parameter interaction based on rules
 void InitParameterInteraction()
 {
+    if (Params().GetConsensus(0).fShadowForkMode) {
+        // Shadow fork nodes never touch the P2P network; CConnman enforces
+        // this, these defaults just keep the related subsystems quiet.
+        // Explicitly enabling any of them is an error (AppInitParameterInteraction).
+        for (const char* arg : {"-listen", "-dnsseed", "-upnp", "-listenonion", "-discover"}) {
+            if (SoftSetBoolArg(arg, false))
+                LogPrintf("%s: parameter interaction: shadow fork mode -> setting %s=0\n", __func__, arg);
+        }
+    }
+
     // when specifying an explicit binding address, you want to listen on it
     // even when -connect or -proxy is specified
     if (IsArgSet("-bind")) {
@@ -957,6 +967,23 @@ bool AppInitParameterInteraction()
         }
     } else if (IsArgSet("-shadowforkheight")) {
         return InitError(_("-shadowforkheight requires -shadowfork."));
+    }
+
+    if (chainparams.GetConsensus(0).fShadowForkMode) {
+        for (const char* arg : {"-listen", "-dnsseed", "-upnp", "-listenonion", "-discover"}) {
+            if (GetBoolArg(arg, false))
+                return InitError(strprintf(_("%s=1 is not allowed in shadow fork mode: P2P networking is disabled."), arg));
+        }
+        for (const char* arg : {"-bind", "-whitebind", "-externalip", "-seednode", "-addnode"}) {
+            if (IsArgSet(arg))
+                return InitError(strprintf(_("%s is not allowed in shadow fork mode: P2P networking is disabled."), arg));
+        }
+        if (mapMultiArgs.count("-connect")) {
+            for (const std::string& connect : mapMultiArgs.at("-connect")) {
+                if (connect != "0")
+                    return InitError(_("-connect is not allowed in shadow fork mode (only -connect=0): P2P networking is disabled."));
+            }
+        }
     }
 
     if (GetBoolArg("-shadowforktruststartupcut", false)) {
@@ -1367,6 +1394,9 @@ bool AppInitMain(boost::thread_group& threadGroup, CScheduler& scheduler)
     assert(!g_connman);
     g_connman = std::unique_ptr<CConnman>(new CConnman(GetRand(std::numeric_limits<uint64_t>::max()), GetRand(std::numeric_limits<uint64_t>::max())));
     CConnman& connman = *g_connman;
+    if (chainparams.GetConsensus(0).fShadowForkMode) {
+        connman.SetNetworkIsolated();
+    }
 
     peerLogic.reset(new PeerLogicValidation(&connman));
     RegisterValidationInterface(peerLogic.get());

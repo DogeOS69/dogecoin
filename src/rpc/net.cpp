@@ -249,6 +249,8 @@ UniValue addnode(const JSONRPCRequest& request)
 
     if(!g_connman)
         throw JSONRPCError(RPC_CLIENT_P2P_DISABLED, "Error: Peer-to-peer functionality missing or disabled");
+    if (g_connman->IsNetworkIsolated())
+        throw JSONRPCError(RPC_CLIENT_P2P_DISABLED, "Error: Peer-to-peer networking is disabled in shadow fork mode");
 
     string strNode = request.params[0].get_str();
 
