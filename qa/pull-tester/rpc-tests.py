@@ -190,6 +190,7 @@ if ENABLE_ZMQ:
 # Shadow fork tests need a binary built with --enable-shadowfork.
 if ENABLE_SHADOWFORK:
     testScripts.append('shadowfork.py')
+    testScripts.append('shadowfork_cut.py')
 else:
     testScripts.append('shadowfork_disabled.py')
 

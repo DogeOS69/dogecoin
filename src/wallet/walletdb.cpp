@@ -551,6 +551,17 @@ static bool IsKeyType(string strType)
             strType == "mkey" || strType == "ckey");
 }
 
+const char* ShadowForkMemoryOnlyWalletLoadRefusal(bool fNeedsTxUpgrade, bool fNeedsRewrite, bool fNeedsReorder)
+{
+    if (fNeedsTxUpgrade)
+        return "wallet file contains legacy transactions that need upgrading";
+    if (fNeedsRewrite)
+        return "wallet file is a 0.4/0.5 encrypted wallet that needs rewriting";
+    if (fNeedsReorder)
+        return "wallet file contains unordered transactions that need reordering";
+    return nullptr;
+}
+
 DBErrors CWalletDB::LoadWallet(CWallet* pwallet)
 {
     pwallet->vchDefaultKey = CPubKey();
@@ -636,6 +647,17 @@ DBErrors CWalletDB::LoadWallet(CWallet* pwallet)
     if ((wss.nKeys + wss.nCKeys + wss.nWatchKeys) != wss.nKeyMeta)
         pwallet->UpdateTimeFirstKey(1);
 
+    if (pwallet->IsShadowForkMemoryOnly()) {
+        const char* refusal = ShadowForkMemoryOnlyWalletLoadRefusal(
+            !wss.vWalletUpgrade.empty(),
+            wss.fIsEncrypted && (wss.nFileVersion == 40000 || wss.nFileVersion == 50000),
+            wss.fAnyUnordered);
+        if (refusal) {
+            LogPrintf("Shadow fork memory-only wallet: %s; the file would have to be rewritten. Use a current wallet file or run without -shadowforkmemoryonlywallet.\n", refusal);
+            return DB_LOAD_FAIL;
+        }
+    }
+
     BOOST_FOREACH(uint256 hash, wss.vWalletUpgrade)
         WriteTx(pwallet->mapWallet[hash]);
 
@@ -643,7 +665,7 @@ DBErrors CWalletDB::LoadWallet(CWallet* pwallet)
     if (wss.fIsEncrypted && (wss.nFileVersion == 40000 || wss.nFileVersion == 50000))
         return DB_NEED_REWRITE;
 
-    if (wss.nFileVersion < CLIENT_VERSION) // Update
+    if (wss.nFileVersion < CLIENT_VERSION && !pwallet->IsShadowForkMemoryOnly()) // Update
         WriteVersion(CLIENT_VERSION);
 
     if (wss.fAnyUnordered)

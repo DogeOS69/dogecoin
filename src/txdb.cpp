@@ -23,6 +23,7 @@ static const char DB_BEST_BLOCK = 'B';
 static const char DB_FLAG = 'F';
 static const char DB_REINDEX_FLAG = 'R';
 static const char DB_LAST_BLOCK = 'l';
+static const char DB_SHADOWFORK_CUT = 'S';
 
 
 CCoinsViewDB::CCoinsViewDB(size_t nCacheSize, bool fMemory, bool fWipe) : db(GetDataDir() / "chainstate", nCacheSize, fMemory, fWipe, true)
@@ -201,6 +202,59 @@ bool CBlockTreeDB::WriteFlagInt(const std::string &name, int nValue, bool fSync)
 bool CBlockTreeDB::ReadFlagInt(const std::string &name, int &nValue) {
     if (!Read(std::make_pair(DB_FLAG, name), nValue))
         return false;
+    return true;
+}
+
+bool CBlockTreeDB::HaveShadowForkCut() {
+    return Exists(DB_SHADOWFORK_CUT);
+}
+
+bool CBlockTreeDB::ReadShadowForkCut(ShadowForkCutRecord& record) {
+    return Read(DB_SHADOWFORK_CUT, record);
+}
+
+bool CBlockTreeDB::WriteShadowForkCut(const ShadowForkCutRecord& record) {
+    return Write(DB_SHADOWFORK_CUT, record, true);
+}
+
+bool CBlockTreeDB::PurgeBlockIndexAboveHeight(int nHeight, size_t nBatchSize, size_t& nErased, std::function<void()> afterBatch)
+{
+    nErased = 0;
+    if (nBatchSize == 0)
+        nBatchSize = 1;
+    std::unique_ptr<CDBIterator> pcursor(NewIterator());
+    pcursor->Seek(std::make_pair(DB_BLOCK_INDEX, uint256()));
+    std::vector<uint256> vErase;
+    const auto flush = [&]() {
+        if (vErase.empty())
+            return true;
+        CDBBatch batch(*this);
+        for (const uint256& hash : vErase)
+            batch.Erase(std::make_pair(DB_BLOCK_INDEX, hash));
+        if (!WriteBatch(batch, true))
+            return false;
+        nErased += vErase.size();
+        vErase.clear();
+        afterBatch();
+        return true;
+    };
+    while (pcursor->Valid()) {
+        boost::this_thread::interruption_point();
+        std::pair<char, uint256> key;
+        if (!pcursor->GetKey(key) || key.first != DB_BLOCK_INDEX)
+            break;
+        CDiskBlockIndex diskindex;
+        if (!pcursor->GetValue(diskindex))
+            return error("%s: failed to read block index record %s", __func__, key.second.ToString());
+        if (diskindex.nHeight > nHeight) {
+            vErase.push_back(key.second);
+            if (vErase.size() >= nBatchSize && !flush())
+                return error("%s: failed to erase block index records", __func__);
+        }
+        pcursor->Next();
+    }
+    if (!flush())
+        return error("%s: failed to erase block index records", __func__);
     return true;
 }
 

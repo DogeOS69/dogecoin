@@ -2098,6 +2098,9 @@ UniValue backupwallet(const JSONRPCRequest& request)
 
     LOCK2(cs_main, pwalletMain->cs_wallet);
 
+    if (pwalletMain->IsShadowForkMemoryOnly())
+        throw JSONRPCError(RPC_WALLET_ERROR, "backupwallet is disabled for shadow fork memory-only wallets: the wallet file does not contain this session's state");
+
     string userFilename = request.params[0].get_str();
     fs::path path = GetBackupDirFromInput(userFilename);
 

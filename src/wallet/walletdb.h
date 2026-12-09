@@ -113,6 +113,14 @@ public:
 };
 
 /** Access to the wallet database */
+/**
+ * Shadow fork memory-only wallets never write the wallet file, so a file that
+ * needs rewriting on load (legacy transaction upgrade, 0.4/0.5 encrypted
+ * rewrite, transaction reordering) cannot be used. Returns the reason, or
+ * nullptr if the file can be loaded read-only.
+ */
+const char* ShadowForkMemoryOnlyWalletLoadRefusal(bool fNeedsTxUpgrade, bool fNeedsRewrite, bool fNeedsReorder);
+
 class CWalletDB : public CDB
 {
 public:

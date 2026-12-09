@@ -274,8 +274,26 @@ bool InitBlockIndex(const CChainParams& chainparams);
 bool LoadBlockIndex(const CChainParams& chainparams);
 /** Build or refresh the global shadowfork block-index snapshot from the current source datadir. */
 bool BuildShadowForkBlockIndexSnapshot(const CChainParams& chainparams);
-/** In shadowfork mode, cut the active chain to -shadowfork=<height> after startup verification. */
-bool ApplyShadowForkStartupCut(const CChainParams& chainparams);
+/**
+ * In shadow fork mode, start or resume the startup cut to -shadowforkheight
+ * (persisted in a cut record, so restarts keep blocks mined after the cut).
+ * Sets fReloadIndex when the caller must unload and reload the block index,
+ * which finishes the cut (see LoadBlockIndexDB).
+ */
+bool ApplyShadowForkStartupCut(const CChainParams& chainparams, bool& fReloadIndex);
+/**
+ * Before the block index is loaded: refuse block databases this run must not
+ * load (shadow fork data in a non-shadow run, legacy cut markers, an
+ * interrupted reindex in shadow mode, a cut record that conflicts with the
+ * arguments) and finish a pending cut whose chainstate reached its target.
+ */
+bool PrepareShadowForkCutBeforeLoad(const CChainParams& chainparams, bool& fHaveRecord);
+/** True if this datadir had a trusted (no undo) shadow fork cut applied. */
+bool ShadowForkTrustedCutApplied();
+/** Test-only: true if shadow fork mode is on and -shadowforktestfailpoint=<name>. */
+bool IsShadowForkTestFailpoint(const char* name);
+/** Test-only: simulate a crash (no shutdown, no flush) at failpoint <name>. */
+void ShadowForkTestCrashPoint(const char* name);
 /** Unload database information */
 void UnloadBlockIndex();
 /** Run an instance of the script checking thread */
@@ -567,6 +585,10 @@ extern CChain chainActive;
 
 /** Global variable that points to the active CCoinsView (protected by cs_main) */
 extern CCoinsViewCache *pcoinsTip;
+
+class CCoinsViewDB;
+/** The chainstate database behind pcoinsTip. */
+extern CCoinsViewDB *pcoinsdbview;
 
 /** Global variable that points to the active block tree (protected by cs_main) */
 extern CBlockTreeDB *pblocktree;

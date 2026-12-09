@@ -145,7 +145,8 @@ BITCOIN_TESTS =\
 
 if ENABLE_SHADOWFORK
 BITCOIN_TESTS += \
-  test/sentinel_signature_tests.cpp
+  test/sentinel_signature_tests.cpp \
+  test/shadowfork_cut_tests.cpp
 endif
 
 if ENABLE_WALLET
