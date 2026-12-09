@@ -8,12 +8,8 @@
 # solve an auxpow header and to generate auxpow blocks with scrypt.
 # extends and modifies auxpow module by Daniel Kraft.
 
-# This module requires a built and installed version of the ltc_scrypt
-# package, which can be downloaded from:
-# https://pypi.python.org/packages/source/l/ltc_scrypt/ltc_scrypt-1.0.tar.gz
-
 from .auxpow import *
-import ltc_scrypt
+from .powhash import getPoWHash
 import binascii
 
 def computeAuxpowWithChainId (block, target, chainid, ok):
@@ -103,4 +99,4 @@ def getScryptPoW(hexData):
 
   data = binascii.unhexlify(hexData)
 
-  return reverseHex(binascii.hexlify(ltc_scrypt.getPoWHash(data)).decode("ascii"))
+  return reverseHex(binascii.hexlify(getPoWHash(data)).decode("ascii"))
