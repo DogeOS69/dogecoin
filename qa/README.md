@@ -11,24 +11,24 @@ Before running the tests, the following must be installed.
 
 Unix (Debian/Ubuntu)
 --------------------
-`python3-zmq` and `ltc_scrypt` are required:
+`python3-zmq` is required. The scrypt proof-of-work hash uses Python's
+`hashlib.scrypt`, which needs Python 3.6+ built against OpenSSL 1.1+:
 ```
 sudo apt-get update
-sudo apt-get install -y curl gcc python3-pip python3-setuptools python3-zmq
+sudo apt-get install -y python3-pip python3-zmq
 ./qa/pull-tester/install-deps.sh
 ```
 
 Unix (Arch Linux)
 -----------------
 ```
-sudo pacman -S curl gcc python-pip python-setuptools python-pyzmq python-pyasyncore
+sudo pacman -S python-pyzmq python-pyasyncore
 ./qa/pull-tester/install-deps.sh
 ```
 
 macOS
 -----
 ```
-brew install curl
 pip3 install pyzmq
 ./qa/pull-tester/install-deps.sh
 ```

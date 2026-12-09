@@ -31,14 +31,12 @@ if [ "$PYTHON_MAJOR" -ge 3 ] && [ "$PYTHON_MINOR" -ge 12 ]; then
     }
 fi
 
-# Install ltc_scrypt
-file=v1.0.1.tar.gz
-echo "Downloading ltc_scrypt..."
-curl -L -O https://github.com/dogecoin/ltc-scrypt/archive/refs/tags/$file
-echo "e866ade37fb27439ae0ca32f1ee4ad32be428c1fdac9bcc988b36c68648ff0de  $file" | sha256sum -c
-echo "Installing ltc_scrypt..."
-python3 -m pip install $file $PIP_ARGS
-rm -rf $file
+# The scrypt proof-of-work hash comes from Python's hashlib
+# (qa/rpc-tests/test_framework/powhash.py); check that it is available.
+python3 -c "import hashlib; hashlib.scrypt(b'', salt=b'', n=2, r=1, p=1)" || {
+    echo "ERROR: hashlib.scrypt is unavailable. The tests need Python 3.6+ built against OpenSSL 1.1+."
+    exit 1
+}
 
 echo ""
 echo "Dependencies installed successfully!"
