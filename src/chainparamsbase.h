@@ -54,8 +54,9 @@ void SelectBaseParams(const std::string& chain);
  */
 std::string ChainNameFromCommandLine();
 
-/** Capability string advertised by binaries that understand the strict
- *  -shadowfork / -shadowforkheight flag pair (see doc/shadowfork.md). */
+/** Space-separated capability tokens (see doc/shadowfork.md):
+ *  shadowfork-flags-v2: strict -shadowfork / -shadowforkheight flag pair;
+ *  shadowfork-cut-v1: the startup cut is recorded and kept across restarts. */
 extern const char* const SHADOWFORK_CAPABILITIES;
 
 /**

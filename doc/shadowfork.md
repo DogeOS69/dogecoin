@@ -41,10 +41,18 @@ A default build rejects `-shadowfork` and `-buildshadowforksnapshot` at
 startup. It also doesn't compile the sentinel-signature checker. On non-shadow
 chains a `--enable-shadowfork` binary behaves like upstream.
 
-`dogecoind -version` prints `Shadow fork capabilities: shadowfork-flags-v2` on
-binaries built with the flag. In shadow mode, `getnetworkinfo` also reports
-`shadowfork_capabilities`. Tools that write shadow fork configs should check
-for this marker before starting a binary on an instance datadir.
+`dogecoind -version` prints `Shadow fork capabilities: shadowfork-flags-v2
+shadowfork-cut-v1` on binaries built with the flag. In shadow mode,
+`getnetworkinfo` also reports `shadowfork_capabilities`. The tokens are
+space-separated:
+
+- `shadowfork-flags-v2`: `-shadowfork` takes 0/1 and the height is
+  `-shadowforkheight`.
+- `shadowfork-cut-v1`: the startup cut is recorded in the block index and
+  kept across restarts (see "Startup cut" below).
+
+Tools that write shadow fork configs should require the tokens they rely on
+before starting a binary on an instance datadir.
 
 ## Running
 
