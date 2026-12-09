@@ -377,6 +377,9 @@ UniValue removeprunedfunds(const JSONRPCRequest& request)
 
     LOCK2(cs_main, pwalletMain->cs_wallet);
 
+    if (pwalletMain->IsShadowForkMemoryOnly())
+        throw JSONRPCError(RPC_WALLET_ERROR, "removeprunedfunds is disabled for shadow fork memory-only wallets");
+
     uint256 hash;
     hash.SetHex(request.params[0].get_str());
     vector<uint256> vHash;

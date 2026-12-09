@@ -3073,6 +3073,8 @@ DBErrors CWallet::LoadWallet(bool& fFirstRunRet)
 
 DBErrors CWallet::ZapSelectTx(vector<uint256>& vHashIn, vector<uint256>& vHashOut)
 {
+    if (IsShadowForkMemoryOnlyWallet())
+        return DB_LOAD_FAIL; // would delete records from the wallet file
     if (!fFileBacked)
         return DB_LOAD_OK;
     DBErrors nZapSelectTxRet = CWalletDB(strWalletFile,"cr+").ZapSelectTx(this, vHashIn, vHashOut);
@@ -3099,6 +3101,8 @@ DBErrors CWallet::ZapSelectTx(vector<uint256>& vHashIn, vector<uint256>& vHashOu
 
 DBErrors CWallet::ZapWalletTx(std::vector<CWalletTx>& vWtx)
 {
+    if (IsShadowForkMemoryOnlyWallet())
+        return DB_LOAD_FAIL; // would delete records from the wallet file
     if (!fFileBacked)
         return DB_LOAD_OK;
     DBErrors nZapWalletTxRet = CWalletDB(strWalletFile,"cr+").ZapWalletTx(this, vWtx);
@@ -4162,8 +4166,8 @@ bool CWallet::ParameterInteraction()
 
 bool CWallet::BackupWallet(const std::string& strDest)
 {
-    if (!fFileBacked)
-        return false;
+    if (!fFileBacked || IsShadowForkMemoryOnlyWallet())
+        return false; // a memory-only wallet's file lacks this session's state
     while (true)
     {
         {

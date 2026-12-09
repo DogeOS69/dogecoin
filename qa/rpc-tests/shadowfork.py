@@ -217,6 +217,31 @@ class ShadowForkTest(BitcoinTestFramework):
         assert_equal(self.nodes[0].validateaddress(addr)['ismine'], False)
         assert_equal(self.nodes[0].getaccount(addr), "")
 
+        # An existing wallet file is left byte-for-byte unchanged by a
+        # memory-only session that mines, sends, imports and rescans.
+        node = self.nodes[0]
+        node.generatetoaddress(3, node.getnewaddress())
+        stop_node(node, 0)
+        wallet_path = os.path.join(self.options.tmpdir, "node0", "shadowfork", "wallet.dat")
+        with open(wallet_path, "rb") as f:
+            before = sha256(f.read())
+        self.nodes[0] = start_node(0, self.options.tmpdir, ["-shadowforkmemoryonlywallet=1"], stderr=subprocess.DEVNULL)
+        node = self.nodes[0]
+        addr = node.getnewaddress()
+        node.generatetoaddress(2, addr)  # historical wallet txs are not loaded
+        txid = node.sendtoaddress(node.getnewaddress(), 1)
+        node.generatetoaddress(1, addr)
+        node.setaccount(addr, "memory-only-2")
+        node.keypoolrefill(5)
+        assert_raises_message(JSONRPCException, "removeprunedfunds is disabled for shadow fork memory-only wallets",
+                              node.removeprunedfunds, txid)
+        assert_raises_message(JSONRPCException, "backupwallet is disabled for shadow fork memory-only wallets",
+                              node.backupwallet, os.path.join(self.options.tmpdir, "memory-only-backup.dat"))
+        stop_node(node, 0)
+        with open(wallet_path, "rb") as f:
+            assert_equal(sha256(f.read()), before)
+        self.nodes[0] = start_node(0, self.options.tmpdir, [])
+
     def assert_node_start_fails(self, extra_args, expected_text):
         """Start dogecoind directly and assert initialization exits with an expected message."""
         datadir = os.path.join(self.options.tmpdir, "node0")

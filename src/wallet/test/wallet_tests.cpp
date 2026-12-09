@@ -5,6 +5,7 @@
 
 #include "txmempool.h"
 #include "wallet/wallet.h"
+#include "wallet/walletdb.h"
 
 #include <set>
 #include <stdint.h>
@@ -590,6 +591,15 @@ BOOST_FIXTURE_TEST_CASE(derive_new_child_key_test, WalletTestingSetup)
     // Verify the child public key matches the expected value
     std::string derivedPubKeyHex = HexStr(childPubKey.begin(), childPubKey.end());
     BOOST_CHECK_EQUAL(derivedPubKeyHex, expectedPubKeyHex);
+}
+
+BOOST_AUTO_TEST_CASE(shadowfork_memory_only_wallet_load_refusal)
+{
+    // A memory-only wallet must refuse any file the load would rewrite.
+    BOOST_CHECK(ShadowForkMemoryOnlyWalletLoadRefusal(false, false, false) == nullptr);
+    for (int mask = 1; mask < 8; ++mask) {
+        BOOST_CHECK(ShadowForkMemoryOnlyWalletLoadRefusal(mask & 1, mask & 2, mask & 4) != nullptr);
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()
