@@ -461,6 +461,8 @@ class ShadowForkTest(BitcoinTestFramework):
         """Options that would rewrite a shadow datadir or wallet file are refused at startup."""
         stop_node(self.nodes[0], 0)
         self.assert_node_start_fails(["-prune=550"], "-prune is not allowed in shadow fork mode")
+        self.assert_node_start_fails(["-bip9params=csv:0:999999999999"],
+                                     "BIP9 parameters may only be overridden on regtest, not in shadow fork mode")
         for arg in ("-reindex", "-reindex-chainstate"):
             self.assert_node_start_fails([arg], "-reindex and -reindex-chainstate are not supported in shadow fork mode")
         for arg in ("-zapwallettxes=1", "-salvagewallet", "-upgradewallet"):

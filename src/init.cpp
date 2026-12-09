@@ -1245,6 +1245,12 @@ bool AppInitParameterInteraction()
         if (!chainparams.MineBlocksOnDemand()) {
             return InitError("BIP9 parameters may only be overridden on regtest.");
         }
+        // Shadow fork params also mine on demand, but -bip9params would only
+        // change the (unused) regtest params; shadow forks report every BIP9
+        // deployment as failed.
+        if (chainparams.GetConsensus(0).fShadowForkMode) {
+            return InitError("BIP9 parameters may only be overridden on regtest, not in shadow fork mode.");
+        }
         const std::vector<std::string>& deployments = mapMultiArgs.at("-bip9params");
         for (auto i : deployments) {
             std::vector<std::string> vDeploymentParams;
