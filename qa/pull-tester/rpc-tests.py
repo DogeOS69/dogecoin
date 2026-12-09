@@ -16,6 +16,17 @@ than:
       should run the tests.
     - `--coverage`: this generates a basic coverage report for the RPC
       interface.
+    - `-parallel=n`: run n test scripts at a time (default 4).
+    - `-timeout=<seconds>`: interrupt a test script that runs longer than
+      this and report it as failed (default 1800; 0 disables the limit). The
+      limit also applies, separately, to creating the cached datadirs.
+
+On POSIX systems each test script runs in its own process group. When a
+script exits, anything it left running in that group (such as dogecoind) is
+killed, unless `--noshutdown` was given. A script that times out gets SIGINT
+(the test framework then prints where it was and stops its nodes); if it is
+still running 60 seconds later, its whole group is killed, with or without
+`--noshutdown`. Interrupting the runner (Ctrl-C) stops all running tests.
 
 For a description of arguments recognized by test scripts, see
 `qa/pull-tester/test_framework/test_framework.py:BitcoinTestFramework.main`.
@@ -29,6 +40,8 @@ import sys
 import subprocess
 import tempfile
 import re
+
+from process_group import TestProcess, defer_sigint, stop_all
 
 sys.path.append("qa/pull-tester/")
 from tests_config import *
@@ -60,9 +73,11 @@ opts = set()
 passon_args = []
 PASSON_REGEX = re.compile("^--")
 PARALLEL_REGEX = re.compile('^-parallel=')
+TIMEOUT_REGEX = re.compile('^-timeout=')
 
 print_help = False
 run_parallel = 4
+test_timeout = 1800
 
 for arg in sys.argv[1:]:
     if arg == "--help" or arg == "-h" or arg == "-?":
@@ -74,6 +89,12 @@ for arg in sys.argv[1:]:
         passon_args.append(arg)
     elif PARALLEL_REGEX.match(arg):
         run_parallel = int(arg.split(sep='=', maxsplit=1)[1])
+    elif TIMEOUT_REGEX.match(arg):
+        value = arg.split(sep='=', maxsplit=1)[1]
+        if not value.isdigit():
+            print("ERROR: -timeout must be a whole number of seconds, 0 or more (got '%s')" % value)
+            sys.exit(1)
+        test_timeout = int(value)
     else:
         opts.add(arg)
 
@@ -257,15 +278,35 @@ def runtests():
     if coverage:
         flags.append(coverage.flag)
 
+    # --noshutdown leaves the nodes of a finished test running on purpose.
+    keep_on_exit = '--noshutdown' in passon_args
+
     if len(test_list) > 1 and run_parallel > 1:
         # Populate cache
-        subprocess.check_output([RPC_TESTS_DIR + 'create_cache.py'] + flags)
+        create_cache(flags, keep_on_exit)
 
     #Run Tests
     max_len_name = len(max(test_list, key=len))
-    time_sum = 0
     time0 = time.time()
-    job_queue = RPCTestHandler(run_parallel, test_list, flags)
+    job_queue = RPCTestHandler(run_parallel, test_list, flags, test_timeout, keep_on_exit)
+    try:
+        all_passed = run_jobs(job_queue, test_list, max_len_name, time0)
+    except KeyboardInterrupt:
+        print("\nInterrupted; stopping running tests")
+        job_queue.stop_all()
+        sys.exit(1)
+
+    if coverage:
+        coverage.report_rpc_coverage()
+
+        print("Cleaning up coverage data")
+        coverage.cleanup()
+
+    sys.exit(not all_passed)
+
+
+def run_jobs(job_queue, test_list, max_len_name, time0):
+    time_sum = 0
     results = BOLD[1] + "%s | %s | %s\n\n" % ("TEST".ljust(max_len_name), "PASSED", "DURATION") + BOLD[0]
     all_passed = True
     for _ in range(len(test_list)):
@@ -281,14 +322,32 @@ def runtests():
     results += BOLD[1] + "\n%s | %s | %s s (accumulated)" % ("ALL".ljust(max_len_name), str(all_passed).ljust(6), time_sum) + BOLD[0]
     print(results)
     print("\nRuntime: %s s" % (int(time.time() - time0)))
+    return all_passed
 
-    if coverage:
-        coverage.report_rpc_coverage()
 
-        print("Cleaning up coverage data")
-        coverage.cleanup()
-
-    sys.exit(not all_passed)
+def create_cache(flags, keep_on_exit):
+    """Run create_cache.py under the same timeout and cleanup as a test."""
+    log = tempfile.SpooledTemporaryFile(max_size=2**16)
+    proc = None
+    try:
+        with defer_sigint():
+            proc = TestProcess([RPC_TESTS_DIR + 'create_cache.py'] + flags,
+                               timeout=test_timeout, keep_on_exit=keep_on_exit, stdout=log)
+        while proc.poll() is None:
+            time.sleep(.5)
+    except KeyboardInterrupt:
+        print("\nInterrupted; stopping create_cache.py")
+        if proc is not None:
+            stop_all([proc])
+        sys.exit(1)
+    if proc.returncode != 0 or proc.timed_out:
+        log.seek(0)
+        print(log.read().decode('utf-8', errors='replace'))
+        if proc.timed_out:
+            print("ERROR: create_cache.py exceeded the %d s timeout (-timeout)" % test_timeout)
+        else:
+            print("ERROR: create_cache.py failed with exit code %d" % proc.returncode)
+        sys.exit(1)
 
 
 class RPCTestHandler:
@@ -296,11 +355,13 @@ class RPCTestHandler:
     Trigger the testscripts passed in via the list.
     """
 
-    def __init__(self, num_tests_parallel, test_list=None, flags=None):
+    def __init__(self, num_tests_parallel, test_list=None, flags=None, timeout=0, keep_on_exit=False):
         assert(num_tests_parallel >= 1)
         self.num_jobs = num_tests_parallel
         self.test_list = test_list
         self.flags = flags
+        self.timeout = timeout
+        self.keep_on_exit = keep_on_exit
         self.num_running = 0
         # In case there is a graveyard of zombie dogecoinds, we can apply a
         # pseudorandom offset to hopefully jump over them.
@@ -316,14 +377,18 @@ class RPCTestHandler:
             port_seed = ["--portseed={}".format(len(self.test_list) + self.portseed_offset)]
             log_stdout = tempfile.SpooledTemporaryFile(max_size=2**16)
             log_stderr = tempfile.SpooledTemporaryFile(max_size=2**16)
-            self.jobs.append((t,
-                              time.time(),
-                              subprocess.Popen(['python3']+(RPC_TESTS_DIR + t).split() + self.flags + port_seed,
-                                               universal_newlines=True,
-                                               stdout=log_stdout,
-                                               stderr=log_stderr),
-                              log_stdout,
-                              log_stderr))
+            # Record the process before a Ctrl-C can interrupt, so stop_all() finds it.
+            with defer_sigint():
+                self.jobs.append((t,
+                                  time.time(),
+                                  TestProcess(['python3']+(RPC_TESTS_DIR + t).split() + self.flags + port_seed,
+                                              timeout=self.timeout,
+                                              keep_on_exit=self.keep_on_exit,
+                                              universal_newlines=True,
+                                              stdout=log_stdout,
+                                              stderr=log_stderr),
+                                  log_stdout,
+                                  log_stderr))
         if not self.jobs:
             raise IndexError('pop from empty list')
         while True:
@@ -338,11 +403,18 @@ class RPCTestHandler:
                     # produced them.
                     [stdout, stderr] = [l.read().decode('utf-8', errors='replace') for l in (log_out, log_err)]
                     log_out.close(), log_err.close()
-                    passed = stderr == "" and proc.returncode == 0
+                    if proc.timed_out:
+                        stderr += "TIMEOUT: %s exceeded %d s (-timeout); interrupted it%s\n" % (
+                            name, self.timeout,
+                            ", then killed its process group after %d s" % proc.kill_grace if proc.killed_after_grace else "")
+                    passed = stderr == "" and proc.returncode == 0 and not proc.timed_out
                     self.num_running -= 1
                     self.jobs.remove(j)
                     return name, stdout, stderr, passed, int(time.time() - time0)
             print('.', end='', flush=True)
+
+    def stop_all(self):
+        stop_all([proc for (_, _, proc, _, _) in self.jobs])
 
 
 class RPCCoverage(object):

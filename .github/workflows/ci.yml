@@ -215,6 +215,8 @@ jobs:
             test-script: |
               make check $MAKEJOBS VERBOSE=1
               qa/pull-tester/install-deps.sh
+              python3 qa/pull-tester/process_group_tests.py
+              python3 qa/pull-tester/mininode_tests.py
               qa/pull-tester/rpc-tests.py
             dep-opts: "NO_QT=1"
             config-opts: "--enable-shadowfork --without-gui --enable-zmq --enable-glibc-back-compat"
