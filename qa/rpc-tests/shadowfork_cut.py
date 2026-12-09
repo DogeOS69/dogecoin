@@ -229,6 +229,13 @@ class ShadowForkCutTest(BitcoinTestFramework):
         with open(os.path.join(base, "node%d" % INSTANCE, "shadowfork", "debug.log"), encoding="utf8") as f:
             assert "Shadow fork trusted cut: limiting -checklevel to 2" in f.read()
         self.run_until_exit(base, ["-shadowforkheight=%d" % CUT_HEIGHT], "cut with -shadowforktruststartupcut")
+        # The height may be omitted on restart; the record supplies it.
+        node = self.start(base, ["-shadowforktruststartupcut=1"])
+        assert_equal(node.getbestblockhash(), mined[-1])
+        stop_node(node, INSTANCE)
+        # A new trusted cut still needs an explicit positive height.
+        fresh = self.make_instance("trusted-noheight")
+        self.run_until_exit(fresh, ["-shadowforktruststartupcut=1"], "a new trusted shadow fork cut needs a positive -shadowforkheight")
 
 
 if __name__ == '__main__':

@@ -4511,7 +4511,7 @@ bool static LoadBlockIndexDBFromLevelDB(const CChainParams& chainparams)
  * straight from the database, then mark the cut applied. Runs before the
  * block index is loaded, so a partially erased index is never read.
  */
-static bool PrepareShadowForkCutBeforeLoad(const CChainParams& chainparams, bool& fHaveRecord)
+bool PrepareShadowForkCutBeforeLoad(const CChainParams& chainparams, bool& fHaveRecord)
 {
     fHaveRecord = false;
     const bool fLegacyMarker = pblocktree->ExistsFlag(SHADOWFORK_TRUSTED_STARTUP_CUT_FLAG) ||
@@ -4525,6 +4525,12 @@ static bool PrepareShadowForkCutBeforeLoad(const CChainParams& chainparams, bool
     }
     if (fLegacyMarker) {
         return error("%s: this shadow fork datadir was cut by an older binary (legacy trusted-cut marker); recreate the instance from the source datadir", __func__);
+    }
+    bool fReindexing = false;
+    pblocktree->ReadReindexing(fReindexing);
+    if (fReindexing) {
+        // Finishing it would replay inherited source blocks from the block files.
+        return error("%s: this shadow fork datadir has an interrupted reindex, which shadow mode cannot complete; recreate the instance from the source datadir", __func__);
     }
     if (!pblocktree->HaveShadowForkCut()) {
         return true;
@@ -4873,6 +4879,9 @@ bool ApplyShadowForkStartupCut(const CChainParams& chainparams, bool& fReloadInd
             return true;
         }
         const int64_t requested_height = ShadowForkHeightFromCommandLine();
+        if (GetBoolArg("-shadowforktruststartupcut", false) && requested_height <= 0) {
+            return error("%s: a new trusted shadow fork cut needs a positive -shadowforkheight", __func__);
+        }
         if (requested_height < 0) {
             LogPrintf("%s: no -shadowforkheight requested; keeping loaded source tip height=%d\n",
                 __func__, chainActive.Height());

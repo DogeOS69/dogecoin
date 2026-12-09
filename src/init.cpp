@@ -992,9 +992,6 @@ bool AppInitParameterInteraction()
         if (!chainparams.GetConsensus(0).fShadowForkMode) {
             return InitError(_("-shadowforktruststartupcut requires shadow fork mode."));
         }
-        if (ShadowForkHeightFromCommandLine() <= 0) {
-            return InitError(_("-shadowforktruststartupcut requires a positive -shadowforkheight."));
-        }
         if (!GetBoolArg("-shadowforkstartupcut", true)) {
             return InitError(_("-shadowforktruststartupcut requires -shadowforkstartupcut."));
         }

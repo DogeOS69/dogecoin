@@ -281,6 +281,13 @@ bool BuildShadowForkBlockIndexSnapshot(const CChainParams& chainparams);
  * which finishes the cut (see LoadBlockIndexDB).
  */
 bool ApplyShadowForkStartupCut(const CChainParams& chainparams, bool& fReloadIndex);
+/**
+ * Before the block index is loaded: refuse block databases this run must not
+ * load (shadow fork data in a non-shadow run, legacy cut markers, an
+ * interrupted reindex in shadow mode, a cut record that conflicts with the
+ * arguments) and finish a pending cut whose chainstate reached its target.
+ */
+bool PrepareShadowForkCutBeforeLoad(const CChainParams& chainparams, bool& fHaveRecord);
 /** True if this datadir had a trusted (no undo) shadow fork cut applied. */
 bool ShadowForkTrustedCutApplied();
 /** Test-only: true if shadow fork mode is on and -shadowforktestfailpoint=<name>. */
