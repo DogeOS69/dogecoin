@@ -862,6 +862,9 @@ UniValue getblock(const JSONRPCRequest& request)
 
         block = GetBlockChecked(pblockindex);
 
+        // blockToJSON reads chainActive (confirmations, next block) and, in
+        // shadow mode, may load lazy index entries, so it runs under cs_main
+        // on every node. Upstream called it unlocked, racing with reorgs.
         if (verbosity > 0)
             return blockToJSON(block, pblockindex, verbosity >= 2);
     }

@@ -249,6 +249,8 @@ UniValue addnode(const JSONRPCRequest& request)
 
     if(!g_connman)
         throw JSONRPCError(RPC_CLIENT_P2P_DISABLED, "Error: Peer-to-peer functionality missing or disabled");
+    if (g_connman->IsNetworkIsolated())
+        throw JSONRPCError(RPC_CLIENT_P2P_DISABLED, "Error: Peer-to-peer networking is disabled in shadow fork mode");
 
     string strNode = request.params[0].get_str();
 
@@ -473,6 +475,7 @@ UniValue getnetworkinfo(const JSONRPCRequest& request)
             "  ,...\n"
             "  ]\n"
             "  \"warnings\": \"...\"                    (string) any network warnings\n"
+            "  \"shadowfork_capabilities\": \"...\"     (string, shadow fork mode only) supported shadow fork flag set\n"
             "}\n"
             "\nExamples:\n"
             + HelpExampleCli("getnetworkinfo", "")
@@ -511,6 +514,9 @@ UniValue getnetworkinfo(const JSONRPCRequest& request)
     }
     obj.pushKV("localaddresses", localAddresses);
     obj.pushKV("warnings",       GetWarnings("statusbar"));
+    if (Params().GetConsensus(0).fShadowForkMode) {
+        obj.pushKV("shadowfork_capabilities", SHADOWFORK_CAPABILITIES);
+    }
     return obj;
 }
 

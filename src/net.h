@@ -156,6 +156,13 @@ public:
     bool BindListenPort(const CService &bindAddr, std::string& strError, bool fWhitelisted = false);
     bool GetNetworkActive() const { return fNetworkActive; };
     void SetNetworkActive(bool active);
+    /**
+     * Permanently isolate this node from the P2P network (shadow fork mode):
+     * no listening sockets, no outbound connections of any kind, no DNS
+     * seeding. Must be called before BindListenPort()/Start().
+     */
+    void SetNetworkIsolated() { fNetworkIsolated = true; }
+    bool IsNetworkIsolated() const { return fNetworkIsolated; }
     bool OpenNetworkConnection(const CAddress& addrConnect, bool fCountFailure, CSemaphoreGrant *grantOutbound = NULL, const char *strDest = NULL, bool fOneShot = false, bool fFeeler = false, bool fAddnode = false);
     bool CheckIncomingNonce(uint64_t nonce);
 
@@ -363,6 +370,7 @@ private:
 
     std::vector<ListenSocket> vhListenSocket;
     std::atomic<bool> fNetworkActive;
+    std::atomic<bool> fNetworkIsolated;
     banmap_t setBanned;
     CCriticalSection cs_setBanned;
     bool setBannedIsDirty;

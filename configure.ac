@@ -207,6 +207,12 @@ AC_ARG_ENABLE([zmq],
   [use_zmq=$enableval],
   [use_zmq=yes])
 
+AC_ARG_ENABLE([shadowfork],
+  [AS_HELP_STRING([--enable-shadowfork],
+  [build shadow fork test mode (sentinel signatures, trivial PoW); for isolated dev/test nodes only, never for nodes holding real keys (default is no)])],
+  [enable_shadowfork=$enableval],
+  [enable_shadowfork=no])
+
 AC_ARG_ENABLE([experimental],
   [AS_HELP_STRING([--enable-experimental],
   [Allow experimental features to be configured (default is no)])],
@@ -1176,6 +1182,10 @@ AM_CONDITIONAL([TARGET_DARWIN], [test x$TARGET_OS = xdarwin])
 AM_CONDITIONAL([BUILD_DARWIN], [test x$BUILD_OS = xdarwin])
 AM_CONDITIONAL([TARGET_WINDOWS], [test x$TARGET_OS = xwindows])
 AM_CONDITIONAL([ENABLE_WALLET],[test x$enable_wallet = xyes])
+if test x$enable_shadowfork = xyes; then
+  AC_DEFINE([ENABLE_SHADOWFORK],[1],[Define to 1 to build shadow fork test mode])
+fi
+AM_CONDITIONAL([ENABLE_SHADOWFORK],[test x$enable_shadowfork = xyes])
 AM_CONDITIONAL([ENABLE_TESTS],[test x$BUILD_TEST = xyes])
 AM_CONDITIONAL([ENABLE_QT],[test x$bitcoin_enable_qt = xyes])
 AM_CONDITIONAL([ENABLE_QT_TESTS],[test x$BUILD_TEST_QT = xyes])
@@ -1304,6 +1314,7 @@ if test x$bitcoin_enable_qt != xno; then
     echo "    with qr     = $use_qr"
 fi
 echo "  with zmq      = $use_zmq"
+echo "  with shadowfork = $enable_shadowfork"
 echo "  with test     = $use_tests"
 echo "  with bench    = $use_bench"
 echo "  with upnp     = $use_upnp"

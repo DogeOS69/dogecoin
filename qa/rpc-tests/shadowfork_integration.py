@@ -66,6 +66,7 @@ from test_framework.script import (
     CScript,
     OP_TRUE,
 )
+from test_framework.blocktools import create_block, create_coinbase
 from test_framework.shadowfork_util import (
     SENTINEL_SIG_DER,
     sentinel_signature,
@@ -109,7 +110,7 @@ class ShadowForkIntegrationTest(BitcoinTestFramework):
             os.makedirs(datadir)
         rpc_u, rpc_p = rpc_auth_pair(n)
         with open(os.path.join(datadir, "dogecoin.conf"), 'w', encoding='utf8') as f:
-            f.write("shadowfork=0\n")  # Fork from genesis
+            f.write("shadowfork=1\n")  # Fork at the loaded tip (genesis on a fresh datadir)
             f.write("shadowforkchain=test\n")  # Align with snapshot chain
             f.write("shadowforkmaturity=1\n")
             f.write("rpcuser=" + rpc_u + "\n")
@@ -266,10 +267,8 @@ class ShadowForkIntegrationTest(BitcoinTestFramework):
         self._run_test("Test 4: Bare Multisig Sentinel Spend", self.test_bare_multisig_spend)
         self._run_test("Test 5: P2SH Multisig Sentinel Spend", self.test_p2sh_multisig_spend)
 
-        # Tests 6-7 (invalid block tests) require P2P ComparisonTestFramework
-        self.log.info("=" * 60)
-        self.log.info("Tests 6-7: SKIPPED (require P2P framework)")
-        self.log.info("=" * 60)
+        self._run_test("Test 6: Invalid Block - Missing UTXO", self.test_invalid_block_missing_utxo)
+        self._run_test("Test 7: Invalid Block - Double Spend", self.test_invalid_block_double_spend)
 
         self.log.info("=" * 60)
         self.log.info("All tests passed!")
@@ -574,7 +573,7 @@ class ShadowForkIntegrationTest(BitcoinTestFramework):
                 self.log.info("SKIP: Shadow node at genesis (height 0) - bootstrap data needed for practical testing")
                 self.log.info("To enable block stepping tests:")
                 self.log.info("  1. Copy blocks/ and chainstate/ from testnet node to shadow datadir/shadowfork/")
-                self.log.info("  2. Restart with -shadowfork=<height> matching your data")
+                self.log.info("  2. Restart with -shadowfork -shadowforkheight=<height> matching your data")
                 return
 
             self.log.info(f"Stepping {step_count} blocks...")
@@ -708,7 +707,7 @@ class ShadowForkIntegrationTest(BitcoinTestFramework):
                 self.log.info("SKIP: Shadow node at genesis (height 0) - cannot step without bootstrap data")
                 self.log.info("To enable Tests 1 & 8:")
                 self.log.info("  1. Copy blocks/ and chainstate/ from testnet node to shadow datadir")
-                self.log.info("  2. Restart with -shadowfork=<height> matching your data")
+                self.log.info("  2. Restart with -shadowfork -shadowforkheight=<height> matching your data")
                 return
 
             step_count = fork_height - current_height

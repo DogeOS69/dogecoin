@@ -7,8 +7,11 @@
 
 #include "tinyformat.h"
 #include "util.h"
+#include "utilstrencodings.h"
 
 #include <assert.h>
+#include <limits>
+#include <stdexcept>
 
 const std::string CBaseChainParams::MAIN = "main";
 const std::string CBaseChainParams::TESTNET = "test";
@@ -111,12 +114,16 @@ std::string ChainNameFromCommandLine()
 {
     bool fRegTest = GetBoolArg("-regtest", false);
     bool fTestNet = GetBoolArg("-testnet", false);
-    bool fShadowFork = IsArgSet("-shadowfork");
+    bool fShadowFork = ShadowForkEnabledFromCommandLine();
+#ifndef ENABLE_SHADOWFORK
+    if (fShadowFork)
+        throw std::runtime_error("-shadowfork is not available: this binary was built without --enable-shadowfork.");
+#endif
 
-    // Count how many chain types are specified
-    int nChainTypes = fRegTest + fTestNet + fShadowFork;
-    if (nChainTypes > 1)
-        throw std::runtime_error("Only one chain type can be specified: -regtest, -testnet, or -shadowfork.");
+    if (fTestNet && fRegTest)
+        throw std::runtime_error("Invalid combination of -regtest and -testnet.");
+    if (fShadowFork && (fTestNet || fRegTest))
+        throw std::runtime_error("-shadowfork cannot be combined with -regtest or -testnet; use -shadowforkchain to select the source chain.");
 
     if (fShadowFork)
         return CBaseChainParams::SHADOWFORK;
@@ -125,6 +132,51 @@ std::string ChainNameFromCommandLine()
     if (fTestNet)
         return CBaseChainParams::TESTNET;
     return CBaseChainParams::MAIN;
+}
+
+const char* const SHADOWFORK_CAPABILITIES = "shadowfork-flags-v2";
+
+bool ShadowForkEnabledFromCommandLine()
+{
+    if (!IsArgSet("-shadowfork"))
+        return false;
+    // -noshadowfork is stored as "0" by ParseParameters; a bare -shadowfork as "".
+    const std::string value = GetArg("-shadowfork", "");
+    if (value.empty() || value == "1")
+        return true;
+    if (value == "0")
+        return false;
+    int32_t legacy_height;
+    if (ParseInt32(value, &legacy_height) && legacy_height > 0) {
+        throw std::runtime_error(strprintf(
+            "-shadowfork no longer takes a height. Use -shadowfork -shadowforkheight=%d instead "
+            "(or -shadowfork alone to fork at the loaded tip).", legacy_height));
+    }
+    throw std::runtime_error(strprintf("Invalid value for -shadowfork: '%s' (expected 0 or 1).", value));
+}
+
+static int ParseNonNegativeIntArg(const std::string& name, const std::string& value)
+{
+    int32_t parsed;
+    if (!ParseInt32(value, &parsed) || parsed < 0) {
+        throw std::runtime_error(strprintf(
+            "Invalid value for %s: '%s' (expected an integer from 0 to %d).", name, value, std::numeric_limits<int32_t>::max()));
+    }
+    return parsed;
+}
+
+int ShadowForkHeightFromCommandLine()
+{
+    if (!IsArgSet("-shadowforkheight"))
+        return -1;
+    return ParseNonNegativeIntArg("-shadowforkheight", GetArg("-shadowforkheight", ""));
+}
+
+int ShadowForkMaturityFromCommandLine()
+{
+    if (!IsArgSet("-shadowforkmaturity"))
+        return 1;
+    return ParseNonNegativeIntArg("-shadowforkmaturity", GetArg("-shadowforkmaturity", ""));
 }
 
 bool AreBaseParamsConfigured()

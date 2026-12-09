@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include "script/interpreter.h"
+#include "script/sentinel.h"
 #include "script/script.h"
 #include "test/test_bitcoin.h"
 
@@ -146,6 +147,20 @@ BOOST_AUTO_TEST_CASE(too_short_signature)
 
     // Should fail - too short to be valid sentinel
     BOOST_CHECK(!sentinelChecker.CheckSig(shortSig, dummyPubKey, dummyScript, SIGVERSION_BASE));
+}
+
+BOOST_AUTO_TEST_CASE(too_long_signature)
+{
+    // Sentinel prefix followed by extra bytes must not match: the sentinel is
+    // exactly 9 bytes, so arbitrary trailing data cannot ride on the bypass.
+    MockSignatureChecker mockChecker;
+    SentinelSignatureChecker sentinelChecker(mockChecker, true);
+
+    std::vector<unsigned char> longSig = {0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01, 0x01, 0x00};
+    std::vector<unsigned char> dummyPubKey(33, 0x02);
+    CScript dummyScript;
+
+    BOOST_CHECK(!sentinelChecker.CheckSig(longSig, dummyPubKey, dummyScript, SIGVERSION_BASE));
 }
 
 BOOST_AUTO_TEST_CASE(almost_sentinel_signature)

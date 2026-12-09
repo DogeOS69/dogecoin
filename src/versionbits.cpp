@@ -18,7 +18,7 @@ const struct BIP9DeploymentInfo VersionBitsDeploymentInfo[Consensus::MAX_VERSION
     {
         /*.name =*/ "segwit",
         /*.gbt_force =*/ true,
-	}
+    }
 };
 
 namespace {
@@ -29,22 +29,14 @@ bool GetShadowForkVersionBitsOverride(const Consensus::Params& params, Consensus
         return false;
     }
 
-    switch (pos) {
-    case Consensus::DEPLOYMENT_CSV:
-        *state = THRESHOLD_ACTIVE;
-        break;
-    case Consensus::DEPLOYMENT_SEGWIT:
-        *state = (params.vDeployments[pos].nTimeout == 0) ? THRESHOLD_FAILED : THRESHOLD_ACTIVE;
-        break;
-    default:
-        *state = THRESHOLD_DEFINED;
-        break;
-    }
+    // Neither CSV nor segwit ever activated on Dogecoin mainnet or testnet,
+    // so a shadow fork reports both as failed for every source chain
+    // (including regtest, where a shadow fork should behave like the
+    // networks it stands in for). Answering without walking the inherited
+    // chain also avoids hydrating lazy shadow fork indexes.
+    *state = THRESHOLD_FAILED;
 
     if (since_height != nullptr) {
-        // Shadow forks flatten inherited consensus into a synthetic chain that is
-        // intended to behave like the already-activated source tip. Report the
-        // override as applying from the start of the forked chain.
         *since_height = 0;
     }
 

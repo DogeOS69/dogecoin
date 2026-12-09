@@ -7,6 +7,8 @@
 Test shadow fork mode functionality.
 
 Tests cover:
+    - Strict flag parsing and capability marker
+    - P2P network isolation
     - Shadow fork chain initialization
     - Trivial PoW mining
     - Sentinel signature bypass
@@ -30,14 +32,28 @@ from test_framework.util import (
 )
 import os
 import logging
+import socket
 import subprocess
+import time
 from test_framework.mininode import CTransaction, CTxIn, CTxOut, COutPoint, sha256
-from test_framework.script import CScript, OP_CHECKSIG, OP_DUP, OP_HASH160, OP_EQUALVERIFY
+from test_framework.script import CScript, OP_0, OP_CHECKSIG, OP_DUP, OP_HASH160, OP_EQUALVERIFY
+from io import BytesIO
+from test_framework.blocktools import create_block, create_coinbase
+from test_framework.mininode import COIN
 
 import struct
 
 # Sentinel signature: DER-encoded r=1, s=1 with SIGHASH_ALL
 SENTINEL_SIG = bytes.fromhex("3006020101020101" + "01")
+
+
+def assert_raises_jsonrpc_message(node, tx_hex, text="mandatory-script-verify-flag-failed"):
+    try:
+        node.sendrawtransaction(tx_hex)
+    except JSONRPCException as e:
+        assert text in e.error['message'], e.error
+    else:
+        raise AssertionError("sendrawtransaction unexpectedly accepted a sentinel spend")
 
 
 class ShadowForkTest(BitcoinTestFramework):
@@ -46,7 +62,8 @@ class ShadowForkTest(BitcoinTestFramework):
     def __init__(self):
         super().__init__()
         self.setup_clean_chain = True
-        self.num_nodes = 1
+        # node0: shadow fork mode; node1: plain regtest (never connected).
+        self.num_nodes = 2
         self.log = logging.getLogger("ShadowForkTest")
 
     def initialize_shadowfork_datadir(self, dirname, n):
@@ -57,7 +74,7 @@ class ShadowForkTest(BitcoinTestFramework):
         rpc_u, rpc_p = rpc_auth_pair(n)
         with open(os.path.join(datadir, "dogecoin.conf"), 'w', encoding='utf8') as f:
             # Use shadowfork mode instead of regtest
-            f.write("shadowfork=0\n")  # Fork from genesis
+            f.write("shadowfork=1\n")  # Fork at the loaded tip (genesis on a fresh datadir)
             f.write("shadowforkchain=main\n")
             f.write("shadowforkmaturity=1\n")
             f.write("rpcuser=" + rpc_u + "\n")
@@ -73,11 +90,18 @@ class ShadowForkTest(BitcoinTestFramework):
 
         # Start node in shadow fork mode
         extra_args = []  # Config is in dogecoin.conf
-        self.nodes = [start_node(0, self.options.tmpdir, extra_args)]
+        self.nodes = [start_node(0, self.options.tmpdir, extra_args),
+                      start_node(1, self.options.tmpdir, [])]
         self.is_network_split = False
 
     def run_test(self):
         """Run all shadow fork tests."""
+        self.log.info("Testing strict shadow fork flag validation...")
+        self.test_flag_validation()
+
+        self.log.info("Testing P2P network isolation...")
+        self.test_network_isolation()
+
         self.log.info("Testing memory-only wallet mode...")
         self.test_memory_only_wallet()
 
@@ -96,6 +120,58 @@ class ShadowForkTest(BitcoinTestFramework):
         self.log.info("Testing sentinel signature bypass...")
         self.test_sentinel_signature()
 
+        self.log.info("Testing CSV/segwit are not active (consensus) while BIP68 stays mempool policy...")
+        self.test_csv_segwit_not_active()
+
+    def test_flag_validation(self):
+        """Test strict -shadowfork/-shadowforkheight parsing and the capability marker."""
+        assert_equal(self.nodes[0].getnetworkinfo()['shadowfork_capabilities'], 'shadowfork-flags-v2')
+        stop_node(self.nodes[0], 0)
+        # Legacy height form is rejected rather than read as a height.
+        self.assert_node_start_fails(["-shadowfork=200"], "-shadowfork no longer takes a height. Use -shadowfork -shadowforkheight=200")
+        self.assert_node_start_fails(["-shadowfork=maybe"], "Invalid value for -shadowfork")
+        self.assert_node_start_fails(["-shadowforkheight=12abc"], "Invalid value for -shadowforkheight")
+        self.assert_node_start_fails(["-shadowforkheight=-1"], "Invalid value for -shadowforkheight")
+        self.assert_node_start_fails(["-shadowforkmaturity=-1"], "Invalid value for -shadowforkmaturity")
+        self.assert_node_start_fails(["-shadowforkchain=mainnet"], "Invalid value for -shadowforkchain")
+        self.nodes[0] = start_node(0, self.options.tmpdir, [])
+
+    def test_network_isolation(self):
+        """Shadow fork nodes open no P2P sockets and make no P2P connections."""
+        node = self.nodes[0]
+        plain = self.nodes[1]
+
+        # No listening P2P socket, while RPC keeps working.
+        try:
+            socket.create_connection(("127.0.0.1", p2p_port(0)), timeout=5).close()
+            raise AssertionError("shadow fork node accepted a P2P connection")
+        except ConnectionRefusedError:
+            pass
+        assert_equal(node.getnetworkinfo()['connections'], 0)
+
+        # The addnode RPC is refused outright.
+        assert_raises_message(JSONRPCException, "disabled in shadow fork mode",
+                              node.addnode, "127.0.0.1:%d" % p2p_port(1), "onetry")
+
+        # A plain regtest peer cannot connect in.
+        plain.addnode("127.0.0.1:%d" % p2p_port(0), "onetry")
+        time.sleep(2)
+        assert_equal(node.getpeerinfo(), [])
+        assert_equal(plain.getpeerinfo(), [])
+
+        # Explicitly enabling P2P features is a startup error.
+        stop_node(node, 0)
+        for args in (["-listen=1"], ["-dnsseed=1"], ["-upnp=1"], ["-listenonion=1"],
+                     ["-discover=1"], ["-bind=127.0.0.1"], ["-whitebind=127.0.0.1"],
+                     ["-externalip=127.0.0.1"], ["-seednode=127.0.0.1"],
+                     ["-addnode=127.0.0.1"], ["-connect=127.0.0.1:%d" % p2p_port(1)]):
+            self.assert_node_start_fails(args, "not allowed in shadow fork mode")
+        # -connect=0 (no outbound connections) remains accepted.
+        self.nodes[0] = start_node(0, self.options.tmpdir, ["-connect=0"])
+        assert_equal(self.nodes[0].getpeerinfo(), [])
+        stop_node(self.nodes[0], 0)
+        self.nodes[0] = start_node(0, self.options.tmpdir, [])
+
     def test_shadowfork_init(self):
         """Test that shadow fork chain initializes correctly."""
         info = self.nodes[0].getblockchaininfo()
@@ -109,7 +185,7 @@ class ShadowForkTest(BitcoinTestFramework):
     def test_memory_only_wallet(self):
         """Test that generated keys are retained only in memory."""
         stop_node(self.nodes[0], 0)
-        self.nodes[0] = start_node(0, self.options.tmpdir, ["-shadowforkmemoryonlywallet=1"])
+        self.nodes[0] = start_node(0, self.options.tmpdir, ["-shadowforkmemoryonlywallet=1"], stderr=subprocess.DEVNULL)
 
         node = self.nodes[0]
         addr = node.getnewaddress()
@@ -168,24 +244,24 @@ class ShadowForkTest(BitcoinTestFramework):
         node.generatetoaddress(3, addr)
 
         stop_node(node, 0)
-        self.nodes[0] = start_node(0, self.options.tmpdir, ["-shadowfork=1"])
+        self.nodes[0] = start_node(0, self.options.tmpdir, ["-shadowforkheight=1"])
         stop_node(self.nodes[0], 0)
 
-        self.nodes[0] = start_node(0, self.options.tmpdir, ["-shadowfork=1", "-shadowforktruststartupcut=1"])
+        self.nodes[0] = start_node(0, self.options.tmpdir, ["-shadowforkheight=1", "-shadowforktruststartupcut=1"], stderr=subprocess.DEVNULL)
         stop_node(self.nodes[0], 0)
 
         expected = "datadir contains a chainstate marker written by -shadowforktruststartupcut"
-        self.assert_node_start_fails(["-shadowfork=1"], expected)
-        self.assert_node_start_fails(["-shadowfork=2", "-shadowforktruststartupcut=1"], expected)
+        self.assert_node_start_fails(["-shadowforkheight=1"], expected)
+        self.assert_node_start_fails(["-shadowforkheight=2", "-shadowforktruststartupcut=1"], expected)
 
-        self.nodes[0] = start_node(0, self.options.tmpdir, ["-shadowfork=1", "-shadowforktruststartupcut=1"])
+        self.nodes[0] = start_node(0, self.options.tmpdir, ["-shadowforkheight=1", "-shadowforktruststartupcut=1"], stderr=subprocess.DEVNULL)
         node = self.nodes[0]
         post_cut_addr = node.getnewaddress()
         post_cut_block = node.generatetoaddress(1, post_cut_addr)[0]
         assert_equal(node.getbestblockhash(), post_cut_block)
 
         stop_node(node, 0)
-        self.nodes[0] = start_node(0, self.options.tmpdir, ["-shadowfork=1", "-shadowforktruststartupcut=1"])
+        self.nodes[0] = start_node(0, self.options.tmpdir, ["-shadowforkheight=1", "-shadowforktruststartupcut=1"], stderr=subprocess.DEVNULL)
         assert_equal(self.nodes[0].getbestblockhash(), post_cut_block)
 
     def test_trivial_mining(self):
@@ -244,33 +320,119 @@ class ShadowForkTest(BitcoinTestFramework):
         node.sendrawtransaction(signed_tx['hex'])
         self.log.info("Coinbase spend after 1 block maturity succeeded")
 
-    def test_sentinel_signature(self):
-        """Test that sentinel signature bypasses CHECKSIG."""
-        node = self.nodes[0]
+    def sentinel_spend_tx(self, node, txid, vout, amount, script_sig_items, version=None, sequence=None):
+        """Build a tx spending txid:vout to a fresh address with the given scriptSig."""
+        dest = node.getnewaddress()
+        raw = node.createrawtransaction([{"txid": txid, "vout": vout}], {dest: amount - 1})
+        tx = CTransaction()
+        tx.deserialize(BytesIO(hex_str_to_bytes(raw)))
+        if version is not None:
+            tx.nVersion = version
+        if sequence is not None:
+            tx.vin[0].nSequence = sequence
+        tx.vin[0].scriptSig = CScript(script_sig_items)
+        tx.rehash()
+        return tx
+
+    def sentinel_spend_hex(self, node, txid, vout, amount, script_sig_items):
+        return bytes_to_hex_str(self.sentinel_spend_tx(node, txid, vout, amount, script_sig_items).serialize())
+
+    def mature_utxo(self, node, mine):
+        """Return a spendable wallet UTXO {txid, vout, amount, address}."""
         addr = node.getnewaddress()
+        mine(addr)
+        utxos = [u for u in node.listunspent() if u['spendable']]
+        assert len(utxos) > 0, "no spendable UTXOs"
+        return utxos[0]
 
-        # Mine some blocks to have funds
-        node.generatetoaddress(2, addr)
+    def test_sentinel_signature(self):
+        """Sentinel signatures spend P2PKH and P2SH multisig outputs through the
+        production mempool and block validation path in shadow mode only."""
+        node = self.nodes[0]
+        node.generatetoaddress(2, node.getnewaddress())
 
-        # Get an unspent output
-        utxos = node.listunspent()
-        if len(utxos) == 0:
-            self.log.warning("No UTXOs available for sentinel test")
-            return
+        # P2PKH: sentinel signature + the output's real pubkey.
+        utxo = self.mature_utxo(node, lambda a: node.generatetoaddress(2, a))
+        pubkey = hex_str_to_bytes(node.validateaddress(utxo['address'])['pubkey'])
+        spend = self.sentinel_spend_hex(node, utxo['txid'], utxo['vout'], utxo['amount'],
+                                        [SENTINEL_SIG, pubkey])
+        p2pkh_txid = node.sendrawtransaction(spend)
+        block = node.generatetoaddress(1, node.getnewaddress())[0]
+        assert p2pkh_txid in node.getblock(block)['tx']
 
-        utxo = utxos[0]
+        # P2SH 2-of-2 multisig: both signatures are sentinels.
+        pk1 = node.validateaddress(node.getnewaddress())['pubkey']
+        pk2 = node.validateaddress(node.getnewaddress())['pubkey']
+        multisig = node.createmultisig(2, [pk1, pk2])
+        fund_txid = node.sendtoaddress(multisig['address'], 100)
+        node.generatetoaddress(1, node.getnewaddress())
+        fund_tx = node.decoderawtransaction(node.getrawtransaction(fund_txid))
+        vout = [o['n'] for o in fund_tx['vout']
+                if multisig['address'] in o['scriptPubKey'].get('addresses', [])][0]
+        redeem = hex_str_to_bytes(multisig['redeemScript'])
+        spend = self.sentinel_spend_hex(node, fund_txid, vout, 100,
+                                        [OP_0, SENTINEL_SIG, SENTINEL_SIG, redeem])
+        p2sh_txid = node.sendrawtransaction(spend)
+        block = node.generatetoaddress(1, node.getnewaddress())[0]
+        assert p2sh_txid in node.getblock(block)['tx']
 
-        # The sentinel signature test would require creating a raw transaction
-        # with the sentinel signature, which needs the scriptPubKey format.
-        # For now, just log that we have the infrastructure in place.
-        self.log.info(f"Sentinel signature test: UTXO available at {utxo['txid']}:{utxo['vout']}")
-        self.log.info(f"Sentinel signature hex: {SENTINEL_SIG.hex()}")
+        # Malformed sentinels (one byte short / one byte long) are real
+        # signature checks and fail.
+        utxo = self.mature_utxo(node, lambda a: node.generatetoaddress(2, a))
+        pubkey = hex_str_to_bytes(node.validateaddress(utxo['address'])['pubkey'])
+        for bad_sig in (SENTINEL_SIG[:-1], SENTINEL_SIG + b"\x00"):
+            spend = self.sentinel_spend_hex(node, utxo['txid'], utxo['vout'], utxo['amount'],
+                                            [bad_sig, pubkey])
+            assert_raises_jsonrpc_message(node, spend)
 
-        # Full sentinel test would involve:
-        # 1. Creating a raw transaction spending the UTXO
-        # 2. Signing with the sentinel signature instead of real signature
-        # 3. Broadcasting the transaction
-        # 4. Verifying it gets accepted
+        # A plain regtest node (default chain, same binary) rejects sentinel spends.
+        plain = self.nodes[1]
+        assert_equal(plain.getblockchaininfo()['chain'], 'regtest')
+        utxo = self.mature_utxo(plain, lambda a: plain.generatetoaddress(70, a))
+        pubkey = hex_str_to_bytes(plain.validateaddress(utxo['address'])['pubkey'])
+        spend = self.sentinel_spend_hex(plain, utxo['txid'], utxo['vout'], utxo['amount'],
+                                        [SENTINEL_SIG, pubkey])
+        assert_raises_jsonrpc_message(plain, spend)
+
+
+    def test_csv_segwit_not_active(self):
+        """Dogecoin never activated BIP9 CSV or segwit; shadow forks must not either."""
+        node = self.nodes[0]
+        softforks = node.getblockchaininfo()['bip9_softforks']
+        assert_equal(softforks['csv']['status'], 'failed')
+        # segwit is omitted entirely when the source chain never deployed it.
+        assert softforks.get('segwit', {'status': 'failed'})['status'] == 'failed', softforks
+
+        # A version-2 tx whose input carries an unsatisfied 100-block relative lock.
+        utxo = self.mature_utxo(node, lambda a: node.generatetoaddress(2, a))
+        pubkey = hex_str_to_bytes(node.validateaddress(utxo['address'])['pubkey'])
+        tx = self.sentinel_spend_tx(node, utxo['txid'], utxo['vout'], utxo['amount'],
+                                    [SENTINEL_SIG, pubkey], version=2, sequence=100)
+        tx_hex = bytes_to_hex_str(tx.serialize())
+
+        # Mempool policy still enforces BIP68 ...
+        assert_raises_jsonrpc_message(node, tx_hex, "non-BIP68-final")
+
+        # ... but consensus does not: a block containing the tx is accepted.
+        tip = node.getbestblockhash()
+        tip_header = node.getblockheader(tip)
+        height = tip_header['height'] + 1
+        coinbase = create_coinbase(height)
+        coinbase.vout[0].nValue = 1 * COIN
+        coinbase.rehash()
+        block = create_block(int(tip, 16), coinbase, tip_header['time'] + 1)
+        block.vtx.append(tx)
+        block.hashMerkleRoot = block.calc_merkle_root()
+        block.rehash()
+        assert_equal(node.submitblock(bytes_to_hex_str(block.serialize())), None)
+        assert_equal(node.getbestblockhash(), block.hash)
+        assert tx.hash in node.getblock(block.hash)['tx']
+
+        # Locally mined blocks carry no witness commitment.
+        mined = node.generatetoaddress(1, node.getnewaddress())[0]
+        coinbase_tx = node.getblock(mined, 2)['tx'][0]
+        for out in coinbase_tx['vout']:
+            assert not out['scriptPubKey']['hex'].startswith('6a24aa21a9ed')
 
 
 if __name__ == '__main__':

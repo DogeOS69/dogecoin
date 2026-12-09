@@ -26,6 +26,9 @@
 #include "primitives/transaction.h"
 #include "random.h"
 #include "script/script.h"
+#ifdef ENABLE_SHADOWFORK
+#include "script/sentinel.h"
+#endif
 #include "script/sigcache.h"
 #include "shadowfork_snapshot.h"
 #include "script/standard.h"
@@ -114,7 +117,7 @@ namespace {
         return params.GetConsensus(0).fShadowForkMode &&
             GetBoolArg("-shadowforktruststartupcut", false) &&
             GetBoolArg("-shadowforkstartupcut", true) &&
-            GetArg("-shadowfork", -1) > 0;
+            ShadowForkHeightFromCommandLine() > 0;
     }
 
     bool IsShadowForkInstantMiningEnabled(const Consensus::Params& consensusParams)
@@ -323,7 +326,11 @@ CBlockIndex* FindForkInGlobalIndex(const CChain& chain, const CBlockLocator& loc
                 }
             }
 
-            if (pindex->nHeight <= chain.Height() && pindex->GetAncestor(chain.Height()) == chain.Tip()) {
+            // Upstream: a locator entry descending from our tip means the
+            // caller is ahead of us, so the fork point is our tip. Lazy
+            // shadow fork indexes may lack the pprev/pskip links needed to
+            // walk that ancestry, so the check is skipped there.
+            if (!g_shadowfork_lazy_block_index.enabled && pindex->GetAncestor(chain.Height()) == chain.Tip()) {
                 return chain.Tip();
             }
         }
@@ -559,7 +566,7 @@ bool CheckSequenceLocks(const CTransaction &tx, int flags, LockPoints* lp, bool 
             // then these LockPoints do not depend on any historical block. Avoid
             // asking lazy shadowfork indexes to materialize the genesis ancestor
             // for version-2 transactions whose sequences disable BIP68.
-            if (lockPair.first == -1 && lockPair.second == -1) {
+            if (Params().GetConsensus(0).fShadowForkMode && lockPair.first == -1 && lockPair.second == -1) {
                 lp->maxInputBlock = NULL;
             } else if (IsBelowShadowForkStartupCutWindow(maxInputHeight)) {
                 // Shadowfork prepared volumes can contain very old inherited
@@ -1516,10 +1523,12 @@ bool CScriptCheck::operator()()
     const CScriptWitness *witness = &ptxTo->vin[nIn].scriptWitness;
     CachingTransactionSignatureChecker baseChecker(ptxTo, nIn, amount, cacheStore, *txdata);
 
+#ifdef ENABLE_SHADOWFORK
     if (fAllowSentinel) {
         SentinelSignatureChecker sentinelChecker(baseChecker, true);
         return VerifyScript(scriptSig, scriptPubKey, witness, nFlags, sentinelChecker, &error);
     }
+#endif
     return VerifyScript(scriptSig, scriptPubKey, witness, nFlags, baseChecker, &error);
 }
 
@@ -1997,16 +2006,18 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
     // before the first had been spent.  Since those coinbases are sufficiently buried its no longer possible to create further
     // duplicate transactions descending from the known pairs either.
     // If we're on the known chain at height greater than where BIP34 activated, we can save the db accesses needed for the BIP30 check.
-    if (chainparams.GetConsensus(0).fShadowForkMode) {
-        // Shadow forks inherit an already-validated post-BIP34 chain and only
-        // append new local blocks. Avoid forcing a deep historical ancestor load
-        // just to prove the inherited chain reached the known BIP34 checkpoint.
-        fEnforceBIP30 = false;
+    const int nBIP34Height = chainparams.GetConsensus(0).BIP34Height;
+    CBlockIndex *pindexBIP34height;
+    if (chainparams.GetConsensus(0).fShadowForkMode && pindex->pprev->nHeight >= nBIP34Height &&
+        chainActive.Contains(pindex->pprev)) {
+        // Same ancestor as GetAncestor() below, looked up by height so that a
+        // lazy shadow fork index doesn't hydrate the whole skip path.
+        pindexBIP34height = chainActive[nBIP34Height];
     } else {
-        CBlockIndex *pindexBIP34height = pindex->pprev->GetAncestor(chainparams.GetConsensus(0).BIP34Height);
-        //Only continue to enforce if we're below BIP34 activation height or the block hash at that height doesn't correspond.
-        fEnforceBIP30 = fEnforceBIP30 && (!pindexBIP34height || !(pindexBIP34height->GetBlockHash() == chainparams.GetConsensus(0).BIP34Hash));
+        pindexBIP34height = pindex->pprev->GetAncestor(nBIP34Height);
     }
+    //Only continue to enforce if we're below BIP34 activation height or the block hash at that height doesn't correspond.
+    fEnforceBIP30 = fEnforceBIP30 && (!pindexBIP34height || !(pindexBIP34height->GetBlockHash() == chainparams.GetConsensus(0).BIP34Hash));
 
     if (fEnforceBIP30) {
         for (const auto& tx : block.vtx) {
@@ -3318,7 +3329,7 @@ bool ContextualCheckBlock(const CBlock& block, CValidationState& state, const CB
     //   {0xaa, 0x21, 0xa9, 0xed}, and the following 32 bytes are SHA256^2(witness root, witness nonce). In case there are
     //   multiple, the last one is used.
     bool fHaveWitness = false;
-    if (IsWitnessEnabled(pindexPrev, consensusParams)) {
+    if (VersionBitsState(pindexPrev, consensusParams, Consensus::DEPLOYMENT_SEGWIT, versionbitscache) == THRESHOLD_ACTIVE) {
         int commitpos = GetWitnessCommitmentIndex(block);
         if (commitpos != -1) {
             bool malleated = false;
@@ -3872,27 +3883,22 @@ static void LoadBlockTreeFlags()
 
     fTxIndex = false;
     pblocktree->ReadFlag("txindex", fTxIndex);
-    LogPrintf("%s: transaction index %s\n", __func__, fTxIndex ? "enabled" : "disabled");
+    LogPrintf("%s: transaction index %s\n", "LoadBlockIndexDB", fTxIndex ? "enabled" : "disabled");
 }
 
 static bool LoadBlockFileInfoFromBlockTree()
 {
-    if (!pblocktree->ReadLastBlockFile(nLastBlockFile)) {
-        nLastBlockFile = 0;
-        vinfoBlockFile.clear();
-        vinfoBlockFile.resize(1);
-        return true;
-    }
-
+    // Upstream semantics; the explicit reset lets the shadow fork snapshot
+    // path call this more than once.
+    nLastBlockFile = 0;
     vinfoBlockFile.clear();
+    pblocktree->ReadLastBlockFile(nLastBlockFile);
     vinfoBlockFile.resize(nLastBlockFile + 1);
-    LogPrintf("%s: last block file = %i\n", __func__, nLastBlockFile);
+    LogPrintf("%s: last block file = %i\n", "LoadBlockIndexDB", nLastBlockFile);
     for (int nFile = 0; nFile <= nLastBlockFile; nFile++) {
         pblocktree->ReadBlockFileInfo(nFile, vinfoBlockFile[nFile]);
     }
-    if (!vinfoBlockFile.empty()) {
-        LogPrintf("%s: last block file info: %s\n", __func__, vinfoBlockFile[nLastBlockFile].ToString());
-    }
+    LogPrintf("%s: last block file info: %s\n", "LoadBlockIndexDB", vinfoBlockFile[nLastBlockFile].ToString());
     for (int nFile = nLastBlockFile + 1; true; nFile++) {
         CBlockFileInfo info;
         if (pblocktree->ReadBlockFileInfo(nFile, info)) {
@@ -4271,8 +4277,8 @@ static bool TryLoadShadowForkSnapshot(const CChainParams& chainparams)
     uint256 best_block = chainstate_best_block;
     int startup_cut_height = -1;
     ShadowForkActiveChainRecord startup_cut_record;
-    if (GetBoolArg("-shadowforkstartupcut", true) && IsArgSet("-shadowfork")) {
-        const int64_t requested_height = GetArg("-shadowfork", -1);
+    if (GetBoolArg("-shadowforkstartupcut", true)) {
+        const int64_t requested_height = ShadowForkHeightFromCommandLine();
         if (requested_height >= 0 && requested_height <= metadata.active_tip_height) {
             if (!reader.ReadActiveChainRecordAtHeight(static_cast<int>(requested_height), startup_cut_record, &snapshot_error)) {
                 LogPrintf("LoadBlockIndexDB(): shadowfork startup-cut snapshot lookup failed at height %d: %s; falling back to blocks/index scan\n",
@@ -4442,7 +4448,7 @@ bool static LoadBlockIndexDBFromLevelDB(const CChainParams& chainparams)
 
     if (!pblocktree->LoadBlockIndexGuts(InsertBlockIndex))
         return false;
-    LogPrintf("%s: loaded %u block index entries in %dms\n",
+    LogPrint("bench", "%s: loaded %u block index entries in %dms\n",
         __func__, (unsigned int)mapBlockIndex.size(), GetTimeMillis() - nLoadStart);
 
     boost::this_thread::interruption_point();
@@ -4450,7 +4456,7 @@ bool static LoadBlockIndexDBFromLevelDB(const CChainParams& chainparams)
     // Calculate nChainWork
     const int64_t nSortStart = GetTimeMillis();
     std::vector<std::pair<int, CBlockIndex*> > vSortedByHeight = GetBlockIndexByHeight();
-    LogPrintf("%s: sorted block index by height in %dms\n",
+    LogPrint("bench", "%s: sorted block index by height in %dms\n",
         __func__, GetTimeMillis() - nSortStart);
 
     const int64_t nPostProcessStart = GetTimeMillis();
@@ -4487,7 +4493,7 @@ bool static LoadBlockIndexDBFromLevelDB(const CChainParams& chainparams)
         if (pindex->IsValid(BLOCK_VALID_TREE) && (pindexBestHeader == NULL || CBlockIndexWorkComparator()(pindexBestHeader, pindex)))
             pindexBestHeader = pindex;
     }
-    LogPrintf("%s: post-processed block index in %dms (shadowfork_fast_candidates=%d)\n",
+    LogPrint("bench", "%s: post-processed block index in %dms (shadowfork_fast_candidates=%d)\n",
         __func__, GetTimeMillis() - nPostProcessStart, fShadowForkFastCandidates);
 
     // Load block file info
@@ -4526,7 +4532,7 @@ bool static LoadBlockIndexDBFromLevelDB(const CChainParams& chainparams)
         PruneBlockIndexCandidates();
     }
 
-    LogPrintf("%s: hashBestChain=%s height=%d date=%s progress=%f\n", __func__,
+    LogPrintf("%s: hashBestChain=%s height=%d date=%s progress=%f\n", "LoadBlockIndexDB",
         chainActive.Tip()->GetBlockHash().ToString(), chainActive.Height(),
         DateTimeStrFormat("%Y-%m-%d %H:%M:%S", chainActive.Tip()->GetBlockTime()),
         GuessVerificationProgress(chainparams.TxData(), chainActive.Tip()));
@@ -4557,17 +4563,19 @@ bool static LoadBlockIndexDB(const CChainParams& chainparams)
                 __func__);
         }
         if (!IsTrustedShadowForkStartupCutRequested(chainparams) ||
-            GetArg("-shadowfork", -1) != trusted_cut_height) {
-            return error("%s: datadir contains a chainstate marker written by -shadowforktruststartupcut at height %d; restart with shadow fork mode, -shadowforkstartupcut, -shadowforktruststartupcut, and -shadowfork=%d, or rebuild the datadir",
+            ShadowForkHeightFromCommandLine() != trusted_cut_height) {
+            return error("%s: datadir contains a chainstate marker written by -shadowforktruststartupcut at height %d; restart with -shadowfork, -shadowforkstartupcut, -shadowforktruststartupcut, and -shadowforkheight=%d, or rebuild the datadir",
                 __func__, trusted_cut_height, trusted_cut_height);
         }
     }
 
-    if (TryLoadShadowForkSnapshot(chainparams)) {
-        return true;
+    if (chainparams.GetConsensus(0).fShadowForkMode) {
+        if (TryLoadShadowForkSnapshot(chainparams)) {
+            return true;
+        }
+        // Discard any partial lazy state before the full blocks/index scan.
+        UnloadBlockIndex();
     }
-
-    UnloadBlockIndex();
     return LoadBlockIndexDBFromLevelDB(chainparams);
 }
 
@@ -4813,14 +4821,13 @@ bool ApplyShadowForkStartupCut(const CChainParams& chainparams)
     LOCK(cs_main);
 
     if (!chainparams.GetConsensus(0).fShadowForkMode ||
-        !GetBoolArg("-shadowforkstartupcut", true) ||
-        !IsArgSet("-shadowfork")) {
+        !GetBoolArg("-shadowforkstartupcut", true)) {
         return true;
     }
 
-    const int64_t requested_height = GetArg("-shadowfork", -1);
-    if (requested_height <= 0) {
-        LogPrintf("%s: no requested positive shadow fork height; keeping loaded source tip height=%d\n",
+    const int64_t requested_height = ShadowForkHeightFromCommandLine();
+    if (requested_height < 0) {
+        LogPrintf("%s: no -shadowforkheight requested; keeping loaded source tip height=%d\n",
             __func__, chainActive.Height());
         return true;
     }

@@ -2018,7 +2018,7 @@ bool CConnman::OpenNetworkConnection(const CAddress& addrConnect, bool fCountFai
     if (interruptNet) {
         return false;
     }
-    if (!fNetworkActive) {
+    if (!fNetworkActive || fNetworkIsolated) {
         return false;
     }
     if (!pszDest) {
@@ -2109,6 +2109,12 @@ bool CConnman::BindListenPort(const CService &addrBind, std::string& strError, b
 {
     strError = "";
     int nOne = 1;
+
+    if (fNetworkIsolated) {
+        strError = strprintf("Error: refusing to listen on %s: P2P networking is disabled in shadow fork mode", addrBind.ToString());
+        LogPrintf("%s\n", strError);
+        return false;
+    }
 
     // Create socket for listening for incoming connections
     struct sockaddr_storage sockaddr;
@@ -2278,6 +2284,7 @@ void CConnman::SetNetworkActive(bool active)
 CConnman::CConnman(uint64_t nSeed0In, uint64_t nSeed1In) : nSeed0(nSeed0In), nSeed1(nSeed1In)
 {
     fNetworkActive = true;
+    fNetworkIsolated = false;
     setBannedIsDirty = false;
     fAddressesInitialized = false;
     nLastNodeId = 0;
@@ -2382,6 +2389,9 @@ bool CConnman::Start(CScheduler& scheduler, std::string& strNodeError, Options c
     // Send and receive from sockets, accept connections
     threadSocketHandler = std::thread(&TraceThread<std::function<void()> >, "net", std::function<void()>(std::bind(&CConnman::ThreadSocketHandler, this)));
 
+    if (fNetworkIsolated) {
+        LogPrintf("P2P networking isolated: no DNS seeding, -addnode or outbound connections\n");
+    } else {
     if (!GetBoolArg("-dnsseed", true))
         LogPrintf("DNS seeding disabled\n");
     else
@@ -2393,6 +2403,7 @@ bool CConnman::Start(CScheduler& scheduler, std::string& strNodeError, Options c
     // Initiate outbound connections unless connect=0
     if (!mapMultiArgs.count("-connect") || mapMultiArgs.at("-connect").size() != 1 || mapMultiArgs.at("-connect")[0] != "0")
         threadOpenConnections = std::thread(&TraceThread<std::function<void()> >, "opencon", std::function<void()>(std::bind(&CConnman::ThreadOpenConnections, this)));
+    }
 
     // Process messages
     threadMessageHandler = std::thread(&TraceThread<std::function<void()> >, "msghand", std::function<void()>(std::bind(&CConnman::ThreadMessageHandler, this)));

@@ -82,6 +82,9 @@ bool AppInit(int argc, char* argv[])
 
         if (IsArgSet("-version"))
         {
+#ifdef ENABLE_SHADOWFORK
+            strUsage += strprintf("Shadow fork capabilities: %s\n", SHADOWFORK_CAPABILITIES);
+#endif
             strUsage += FormatParagraph(LicenseInfo());
         }
         else

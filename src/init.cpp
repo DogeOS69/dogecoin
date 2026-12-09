@@ -472,26 +472,28 @@ std::string HelpMessage(HelpMessageMode mode)
 
     AppendParamsHelpMessages(strUsage, showDebug);
 
+#ifdef ENABLE_SHADOWFORK
     if (showDebug) {
         strUsage += HelpMessageGroup(_("Shadow fork options (dev/testing):"));
         strUsage += HelpMessageOpt("-buildshadowforksnapshot", _("Build or refresh the global shadow fork block-index snapshot from the current source datadir and exit"));
-        strUsage += HelpMessageOpt("-shadowfork=<height>", _("Enable shadow fork mode, forking from the specified block height"));
+        strUsage += HelpMessageOpt("-shadowfork", _("Enable shadow fork mode on a copy of a source-chain datadir. Never use on a node holding real keys"));
+        strUsage += HelpMessageOpt("-shadowforkheight=<n>", _("In shadow fork mode, cut the loaded source chain back to height <n> at startup (0 = genesis; default: fork at the loaded tip)"));
         strUsage += HelpMessageOpt("-shadowforkchain=<chain>", _("Source chain to fork from: main, test, or regtest (default: main)"));
         strUsage += HelpMessageOpt("-shadowforkmaturity=<n>", strprintf(_("Coinbase maturity for shadow fork (default: %d)"), 1));
         strUsage += HelpMessageOpt("-shadowforkfastblockindexcandidates", _("In shadow fork mode, populate block index candidates from the active tip only during startup (default: 1)"));
         strUsage += HelpMessageOpt("-shadowforkdeferchainstateflush", _("In shadow fork mode, defer automatic IF_NEEDED/PERIODIC chainstate flushes; clean shutdown still flushes (default: 1)"));
         strUsage += HelpMessageOpt("-shadowforkinstantmining", _("In shadow fork mode, skip local proof-of-work search and proof-of-work verification for locally submitted or disk-verified blocks (default: 1)"));
-        strUsage += HelpMessageOpt("-shadowforkskiprewind", _("In shadow fork mode, skip startup block-index rewind (default: 1)"));
         strUsage += HelpMessageOpt("-shadowforksuppressibdlogs", _("In shadow fork mode, suppress per-block UpdateTip logs during initial block download (default: 1)"));
         strUsage += HelpMessageOpt("-shadowforkskipversionbitswarnings", _("In shadow fork mode, skip UpdateTip versionbits and unexpected-version warning scans on the inherited block index (default: 1)"));
         strUsage += HelpMessageOpt("-shadowforkusesnapshot", _("Use the global shadow fork block-index snapshot during shadow fork startup when available (default: 1)"));
         strUsage += HelpMessageOpt("-shadowforksnapshotroot=<dir>", _("Root directory for shared shadow fork snapshots; defaults to the nearest ancestor shadow-snapshots directory or <datadir>/shadow-snapshots"));
         strUsage += HelpMessageOpt("-shadowforksnapshotwindow=<n>", _("Eagerly load the newest <n> active-chain block-index entries from the snapshot at startup, lazily loading older active-chain entries on demand (default: 8192)"));
-        strUsage += HelpMessageOpt("-shadowforkstartupcut", _("In shadow fork mode, cut the active chain to -shadowfork=<height> during startup instead of requiring external invalidateblock rollback (default: 1)"));
-        strUsage += HelpMessageOpt("-shadowforktruststartupcut", _("In shadow fork mode, trust the prepared-volume UTXO snapshot when cutting to -shadowfork=<height>, without undo-replaying inherited source blocks. Intended only for isolated test runtimes that spend post-fork outputs; do not enable on nodes connected to real networks because chainstate will not match consensus history (default: 0)"));
+        strUsage += HelpMessageOpt("-shadowforkstartupcut", _("In shadow fork mode, cut the active chain to -shadowforkheight during startup instead of requiring external invalidateblock rollback (default: 1)"));
+        strUsage += HelpMessageOpt("-shadowforktruststartupcut", _("In shadow fork mode, trust the prepared-volume UTXO snapshot when cutting to -shadowforkheight, without undo-replaying inherited source blocks. Intended only for isolated test runtimes that spend post-fork outputs; do not enable on nodes connected to real networks because chainstate will not match consensus history (default: 0)"));
         strUsage += HelpMessageOpt("-shadowforkskipwalletrescan", _("In shadow fork mode, trust the startup-cut tip and skip stale inherited wallet rescans (default: 1)"));
         strUsage += HelpMessageOpt("-shadowforkmemoryonlywallet", _("In shadow fork mode, skip wallet transaction DB loads and keep wallet-generated state in memory only, including transactions, address/account metadata, keys, keypool, and HD counters. Intended only for isolated test runtimes; do not later reuse generated addresses with this flag disabled (default: 0)"));
     }
+#endif // ENABLE_SHADOWFORK
 
     strUsage += HelpMessageGroup(_("Node relay options:"));
     if (showDebug) {
@@ -750,6 +752,16 @@ bool AppInitServers(boost::thread_group& threadGroup)
 // Parameter interaction based on rules
 void InitParameterInteraction()
 {
+    if (Params().GetConsensus(0).fShadowForkMode) {
+        // Shadow fork nodes never touch the P2P network; CConnman enforces
+        // this, these defaults just keep the related subsystems quiet.
+        // Explicitly enabling any of them is an error (AppInitParameterInteraction).
+        for (const char* arg : {"-listen", "-dnsseed", "-upnp", "-listenonion", "-discover"}) {
+            if (SoftSetBoolArg(arg, false))
+                LogPrintf("%s: parameter interaction: shadow fork mode -> setting %s=0\n", __func__, arg);
+        }
+    }
+
     // when specifying an explicit binding address, you want to listen on it
     // even when -connect or -proxy is specified
     if (IsArgSet("-bind")) {
@@ -917,6 +929,9 @@ bool AppInitParameterInteraction()
     // also see: InitParameterInteraction()
 
     if (GetBoolArg("-buildshadowforksnapshot", false)) {
+#ifndef ENABLE_SHADOWFORK
+        return InitError(_("-buildshadowforksnapshot is not available: this binary was built without --enable-shadowfork."));
+#endif
         if (chainparams.GetConsensus(0).fShadowForkMode) {
             return InitError(_("Shadow fork snapshots must be built from a source main/test/regtest datadir, not from a shadow fork datadir."));
         }
@@ -933,33 +948,49 @@ bool AppInitParameterInteraction()
         LogPrintf("Shadow fork snapshot build requested for source chain %s\n", network_id);
     }
 
-    // Shadow fork parameter validation
-    if (IsArgSet("-shadowfork")) {
-        int64_t nForkHeight = GetArg("-shadowfork", -1);
-        if (nForkHeight < 0) {
-            return InitError(_("Shadow fork height must be a non-negative integer."));
+    // Shadow fork parameter validation. Chain selection already rejected
+    // malformed -shadowfork / -shadowforkchain / -shadowforkmaturity values.
+    if (chainparams.GetConsensus(0).fShadowForkMode) {
+        int nForkHeight;
+        try {
+            nForkHeight = ShadowForkHeightFromCommandLine();
+        } catch (const std::exception& e) {
+            return InitError(e.what());
         }
-
-        std::string sourceChain = GetArg("-shadowforkchain", "main");
-        if (sourceChain != "main" && sourceChain != "test" && sourceChain != "regtest") {
-            return InitError(_("Shadow fork source chain must be 'main', 'test', or 'regtest'."));
+        if (nForkHeight >= 0) {
+            LogPrintf("Shadow fork mode enabled: source chain %s, startup cut to height %d, maturity=%d\n",
+                      GetArg("-shadowforkchain", "main"), nForkHeight, chainparams.GetConsensus(0).nCoinbaseMaturity);
+        } else {
+            LogPrintf("Shadow fork mode enabled: source chain %s, forking at the loaded tip, maturity=%d\n",
+                      GetArg("-shadowforkchain", "main"), chainparams.GetConsensus(0).nCoinbaseMaturity);
         }
+    } else if (IsArgSet("-shadowforkheight")) {
+        return InitError(_("-shadowforkheight requires -shadowfork."));
+    }
 
-        int64_t nMaturity = GetArg("-shadowforkmaturity", 1);
-        if (nMaturity < 0) {
-            return InitError(_("Shadow fork maturity must be a non-negative integer."));
+    if (chainparams.GetConsensus(0).fShadowForkMode) {
+        for (const char* arg : {"-listen", "-dnsseed", "-upnp", "-listenonion", "-discover"}) {
+            if (GetBoolArg(arg, false))
+                return InitError(strprintf(_("%s=1 is not allowed in shadow fork mode: P2P networking is disabled."), arg));
         }
-
-        LogPrintf("Shadow fork mode enabled: forking from %s at height %d, maturity=%d\n",
-                  sourceChain, nForkHeight, nMaturity);
+        for (const char* arg : {"-bind", "-whitebind", "-externalip", "-seednode", "-addnode"}) {
+            if (IsArgSet(arg))
+                return InitError(strprintf(_("%s is not allowed in shadow fork mode: P2P networking is disabled."), arg));
+        }
+        if (mapMultiArgs.count("-connect")) {
+            for (const std::string& connect : mapMultiArgs.at("-connect")) {
+                if (connect != "0")
+                    return InitError(_("-connect is not allowed in shadow fork mode (only -connect=0): P2P networking is disabled."));
+            }
+        }
     }
 
     if (GetBoolArg("-shadowforktruststartupcut", false)) {
         if (!chainparams.GetConsensus(0).fShadowForkMode) {
             return InitError(_("-shadowforktruststartupcut requires shadow fork mode."));
         }
-        if (GetArg("-shadowfork", -1) <= 0) {
-            return InitError(_("-shadowforktruststartupcut requires a positive -shadowfork height."));
+        if (ShadowForkHeightFromCommandLine() <= 0) {
+            return InitError(_("-shadowforktruststartupcut requires a positive -shadowforkheight."));
         }
         if (!GetBoolArg("-shadowforkstartupcut", true)) {
             return InitError(_("-shadowforktruststartupcut requires -shadowforkstartupcut."));
@@ -1362,6 +1393,9 @@ bool AppInitMain(boost::thread_group& threadGroup, CScheduler& scheduler)
     assert(!g_connman);
     g_connman = std::unique_ptr<CConnman>(new CConnman(GetRand(std::numeric_limits<uint64_t>::max()), GetRand(std::numeric_limits<uint64_t>::max())));
     CConnman& connman = *g_connman;
+    if (chainparams.GetConsensus(0).fShadowForkMode) {
+        connman.SetNetworkIsolated();
+    }
 
     peerLogic.reset(new PeerLogicValidation(&connman));
     RegisterValidationInterface(peerLogic.get());
@@ -1646,10 +1680,12 @@ bool AppInitMain(boost::thread_group& threadGroup, CScheduler& scheduler)
                     break;
                 }
 
-                uiInterface.InitMessage(_("Applying shadow fork height..."));
-                if (!ApplyShadowForkStartupCut(chainparams)) {
-                    strLoadError = _("Unable to apply requested shadow fork height");
-                    break;
+                if (chainparams.GetConsensus(0).fShadowForkMode) {
+                    uiInterface.InitMessage(_("Applying shadow fork height..."));
+                    if (!ApplyShadowForkStartupCut(chainparams)) {
+                        strLoadError = _("Unable to apply requested shadow fork height");
+                        break;
+                    }
                 }
             } catch (const std::exception& e) {
                 if (fDebug) LogPrintf("%s\n", e.what());

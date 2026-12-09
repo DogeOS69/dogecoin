@@ -12,6 +12,7 @@
 #include "utilstrencodings.h"
 
 #include <assert.h>
+#include <limits>
 
 #include <boost/assign/list_of.hpp>
 
@@ -529,12 +530,14 @@ public:
         std::string sourceChain = GetArg("-shadowforkchain", "main");
 
         const CChainParams* pSourceParams;
-        if (sourceChain == "test")
+        if (sourceChain == "main")
+            pSourceParams = static_cast<const CChainParams*>(&mainParams);
+        else if (sourceChain == "test")
             pSourceParams = static_cast<const CChainParams*>(&testNetParams);
         else if (sourceChain == "regtest")
             pSourceParams = static_cast<const CChainParams*>(&regTestParams);
         else
-            pSourceParams = static_cast<const CChainParams*>(&mainParams);
+            throw std::runtime_error(strprintf("Invalid value for -shadowforkchain: '%s' (expected main, test, or regtest).", sourceChain));
 
         // Keep the shadowfork P2P message start isolated while teaching the
         // block/undo file reader to look for the source chain's on-disk magic.
@@ -547,8 +550,10 @@ public:
         // 3. Bootstrap data (copied blocks/chainstate) is fully consistent
         genesis = pSourceParams->GenesisBlock();
 
-        // Copy base consensus from source (will be modified below)
-        consensus = pSourceParams->GetConsensus(0);
+        // Copy the source chain's current (post-activation) consensus rules;
+        // the shadow chain continues from the source tip, not from genesis.
+        // Overridden below where shadow mode differs.
+        consensus = pSourceParams->GetConsensus(std::numeric_limits<uint32_t>::max());
 
         // Shadow fork specific overrides
         consensus.fShadowForkMode = true;
@@ -574,7 +579,7 @@ public:
         consensus.defaultAssumeValid = uint256S("0x00");
 
         // Fast coinbase maturity for dev convenience
-        consensus.nCoinbaseMaturity = GetArg("-shadowforkmaturity", 1);
+        consensus.nCoinbaseMaturity = ShadowForkMaturityFromCommandLine();
 
         consensus.hashGenesisBlock = genesis.GetHash();
 
@@ -637,10 +642,10 @@ CChainParams& Params(const std::string& chain)
 
 void SelectParams(const std::string& network)
 {
-    SelectBaseParams(network);
     if (network == CBaseChainParams::SHADOWFORK) {
         shadowForkParams.InitFromSourceChain();
     }
+    SelectBaseParams(network);
     pCurrentParams = &Params(network);
 }
 
