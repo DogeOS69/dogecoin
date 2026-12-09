@@ -1,11 +1,15 @@
-# Docker Compose for Dogecoin Testnet Node
+# Docker Compose for a Dogecoin testnet source node (built with shadow fork support)
 #
 # Build and run:
 #   cd contrib/docker/testnet-node
-#   docker-compose up -d
+#   docker compose up -d
 #
 # Check sync:
-#   docker-compose exec testnet-node dogecoin-cli getblockchaininfo
+#   docker compose exec testnet-node dogecoin-cli -testnet -datadir=/data getblockchaininfo
+#
+# RPC is published on the host's loopback interface only. Auth defaults to the
+# cookie file in the data volume; to use a fixed user/password instead, set
+# RPC_USER and RPC_PASS (e.g. in a .env file next to this compose file).
 
 services:
   testnet-node:
@@ -16,24 +20,17 @@ services:
     container_name: dogecoin-testnet
     restart: unless-stopped
     ports:
-      - "44555:44555"  # RPC
-      - "44556:44556"  # P2P
+      - "127.0.0.1:44555:44555"  # RPC (host loopback only)
+      - "44556:44556"            # P2P
     volumes:
       - testnet-data:/data
       - ./config:/config:ro
     environment:
+      - NETWORK=test
       - DOGECOIN_DATA=/data
       - DOGECOIN_CONF=/config/dogecoin.conf
-      - RPC_USER=shadowfork
-      - RPC_PASS=shadowfork_testnet_password
-    healthcheck:
-      test: ["CMD", "curl", "-sf", "-u", "shadowfork:shadowfork_testnet_password",
-             "--data-binary", '{"jsonrpc":"1.0","method":"getblockchaininfo","params":[]}',
-             "http://127.0.0.1:44555/"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 120s
+      - RPC_USER=${RPC_USER:-}
+      - RPC_PASS=${RPC_PASS:-}
 
 volumes:
   testnet-data:

@@ -35,7 +35,7 @@ needed:
 Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX10.11.sdk
 ```
 
-Compatibility note for future agents: the deterministic macOS build uses this
+Compatibility note: the deterministic macOS build uses this
 older `MacOSX10.11.sdk`, so do not assume headers from newer native macOS SDKs
 exist in CI. In particular, keep `src/crypto/scrypt.{h,cpp}` on its
 scrypt-private endian helpers instead of adding `__APPLE__` guards that include

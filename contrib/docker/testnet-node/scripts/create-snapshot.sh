@@ -10,6 +10,8 @@ set -e
 
 DATADIR="${DOGECOIN_DATADIR:-$HOME/.dogecoin-testnet/testnet3}"
 OUTPUT="${1:-testnet-snapshot-$(date +%Y%m%d).tar.gz}"
+# Resolve before cd-ing into the datadir so the tarball lands where asked.
+OUTPUT="$(cd "$(dirname "$OUTPUT")" && pwd)/$(basename "$OUTPUT")"
 
 if [ ! -d "$DATADIR/blocks" ] || [ ! -d "$DATADIR/chainstate" ]; then
     echo "ERROR: blocks/ or chainstate/ not found in $DATADIR"

@@ -66,6 +66,7 @@ from test_framework.script import (
     CScript,
     OP_TRUE,
 )
+from test_framework.blocktools import create_block, create_coinbase
 from test_framework.shadowfork_util import (
     SENTINEL_SIG_DER,
     sentinel_signature,
@@ -266,10 +267,8 @@ class ShadowForkIntegrationTest(BitcoinTestFramework):
         self._run_test("Test 4: Bare Multisig Sentinel Spend", self.test_bare_multisig_spend)
         self._run_test("Test 5: P2SH Multisig Sentinel Spend", self.test_p2sh_multisig_spend)
 
-        # Tests 6-7 (invalid block tests) require P2P ComparisonTestFramework
-        self.log.info("=" * 60)
-        self.log.info("Tests 6-7: SKIPPED (require P2P framework)")
-        self.log.info("=" * 60)
+        self._run_test("Test 6: Invalid Block - Missing UTXO", self.test_invalid_block_missing_utxo)
+        self._run_test("Test 7: Invalid Block - Double Spend", self.test_invalid_block_double_spend)
 
         self.log.info("=" * 60)
         self.log.info("All tests passed!")
