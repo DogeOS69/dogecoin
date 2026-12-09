@@ -65,7 +65,9 @@ Don't publish RPC on a public interface.
 | `/config` | Configuration files (mount read-only) |
 
 `config/dogecoin.conf` holds chain-independent settings (txindex, no pruning,
-REST). The chain, RPC bind/allow and credentials come from the environment.
+REST). It is built into the image as `/config/dogecoin.conf`; mount your own
+`/config` directory to replace it. The chain, RPC bind/allow and credentials
+come from the environment.
 
 ## Syncing and snapshots
 

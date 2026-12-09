@@ -254,6 +254,8 @@ static bool rest_block(HTTPRequest* req,
     case RF_JSON: {
         UniValue objBlock(UniValue::VOBJ);
         {
+            // blockToJSON reads chainActive (and lazy shadow index entries);
+            // hold cs_main on every node. Upstream ran it unlocked.
             LOCK(cs_main);
             objBlock = blockToJSON(block, pblockindex, showTxDetails);
         }

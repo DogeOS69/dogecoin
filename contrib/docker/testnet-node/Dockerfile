@@ -120,6 +120,9 @@ RUN useradd -r -m -d /home/dogecoin dogecoin
 RUN mkdir -p /data /config /usr/local/bin \
     && chown -R dogecoin:dogecoin /data /config
 
+# Default config (txindex=1, no pruning, REST); mount /config to override
+COPY --chown=dogecoin:dogecoin contrib/docker/testnet-node/config/dogecoin.conf /config/dogecoin.conf
+
 # Copy stripped binaries from builder
 COPY --from=builder /dogecoin/src/dogecoind /dogecoin/src/dogecoin-cli /usr/local/bin/
 

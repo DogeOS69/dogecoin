@@ -48,9 +48,20 @@ for this marker before starting a binary on an instance datadir.
 
 ## Running
 
+A shadow node keeps its chain in the `shadowfork/` subdirectory of its
+datadir. Seed it with a copy of a **stopped** source node's `blocks/` and
+`chainstate/` (never its wallet), then start in shadow mode:
+
 ```
-dogecoind -datadir=/path/to/copy -shadowfork -shadowforkchain=test [-shadowforkheight=<n>]
+# Source: a synced testnet node, stopped, datadir ~/.dogecoin
+mkdir -p /srv/shadow1/shadowfork
+cp -r ~/.dogecoin/testnet3/blocks ~/.dogecoin/testnet3/chainstate /srv/shadow1/shadowfork/
+
+dogecoind -datadir=/srv/shadow1 -shadowfork -shadowforkchain=test [-shadowforkheight=<n>]
+dogecoin-cli -datadir=/srv/shadow1 -shadowfork getblockchaininfo   # same tip as the source
 ```
+
+Without the copy, the node starts a fresh chain from the source genesis.
 
 | Option | Meaning |
 |---|---|
@@ -59,9 +70,8 @@ dogecoind -datadir=/path/to/copy -shadowfork -shadowforkchain=test [-shadowforkh
 | `-shadowforkheight=<n>` | Cut the loaded source chain back to height `n` at startup (`0` = genesis). Omit to fork at the loaded tip. Requires `-shadowfork`. |
 | `-shadowforkmaturity=<n>` | Coinbase maturity on the shadow chain (default 1). |
 
-The shadow chain keeps its data in the `shadowfork/` subdirectory of the
-datadir. On disk it reads block files using the source chain's magic, so a
-copied source datadir can be used as-is.
+Block files are read and written with the source chain's disk magic, so the
+copied `blocks/` need no conversion.
 
 ### Consensus differences from the source chain
 
