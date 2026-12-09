@@ -151,6 +151,17 @@ static bool rest_headers(HTTPRequest* req,
     CDataStream ssHeader(SER_NETWORK, PROTOCOL_VERSION);
     const CChainParams& chainparams = Params();
     UniValue jsonHeaders(UniValue::VARR);
+    // Shadow fork lazy indexes may load entries while serializing, which
+    // requires cs_main; elsewhere keep upstream's scope and read headers
+    // (including AuxPoW data from disk) without holding the lock.
+    const bool fSerializeUnderLock = chainparams.GetConsensus(0).fShadowForkMode;
+    const auto serialize_headers = [&]() {
+        BOOST_FOREACH(const CBlockIndex *pindex, headers) {
+            ssHeader << pindex->GetBlockHeader(chainparams.GetConsensus(pindex->nHeight));
+            if (rf == RF_JSON)
+                jsonHeaders.push_back(blockheaderToJSON(pindex));
+        }
+    };
     {
         LOCK(cs_main);
         const CBlockIndex *pindex = LookupBlockIndex(hash);
@@ -160,13 +171,11 @@ static bool rest_headers(HTTPRequest* req,
                 break;
             pindex = chainActive.Next(pindex);
         }
-
-        BOOST_FOREACH(const CBlockIndex *pindex, headers) {
-            ssHeader << pindex->GetBlockHeader(chainparams.GetConsensus(pindex->nHeight));
-            if (rf == RF_JSON)
-                jsonHeaders.push_back(blockheaderToJSON(pindex));
-        }
+        if (fSerializeUnderLock)
+            serialize_headers();
     }
+    if (!fSerializeUnderLock)
+        serialize_headers();
 
     switch (rf) {
     case RF_BINARY: {

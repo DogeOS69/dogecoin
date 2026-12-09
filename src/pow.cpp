@@ -37,8 +37,8 @@ unsigned int GetNextWorkRequired(const CBlockIndex* pindexLast, const CBlockHead
     if (pindexLast == NULL)
         return nProofOfWorkLimit;
 
-    // Shadow fork / regtest: always minimum difficulty (instant mining)
-    if (params.fPowNoRetargeting)
+    // Shadow fork: always minimum difficulty (instant mining)
+    if (params.fShadowForkMode && params.fPowNoRetargeting)
         return nProofOfWorkLimit;
 
     // Dogecoin: Special rules for minimum difficulty blocks with Digishield

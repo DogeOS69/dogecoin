@@ -1681,10 +1681,12 @@ bool AppInitMain(boost::thread_group& threadGroup, CScheduler& scheduler)
                     break;
                 }
 
-                uiInterface.InitMessage(_("Applying shadow fork height..."));
-                if (!ApplyShadowForkStartupCut(chainparams)) {
-                    strLoadError = _("Unable to apply requested shadow fork height");
-                    break;
+                if (chainparams.GetConsensus(0).fShadowForkMode) {
+                    uiInterface.InitMessage(_("Applying shadow fork height..."));
+                    if (!ApplyShadowForkStartupCut(chainparams)) {
+                        strLoadError = _("Unable to apply requested shadow fork height");
+                        break;
+                    }
                 }
             } catch (const std::exception& e) {
                 if (fDebug) LogPrintf("%s\n", e.what());

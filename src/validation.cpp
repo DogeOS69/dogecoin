@@ -326,7 +326,11 @@ CBlockIndex* FindForkInGlobalIndex(const CChain& chain, const CBlockLocator& loc
                 }
             }
 
-            if (pindex->nHeight <= chain.Height() && pindex->GetAncestor(chain.Height()) == chain.Tip()) {
+            // Upstream: a locator entry descending from our tip means the
+            // caller is ahead of us, so the fork point is our tip. Lazy
+            // shadow fork indexes may lack the pprev/pskip links needed to
+            // walk that ancestry, so the check is skipped there.
+            if (!g_shadowfork_lazy_block_index.enabled && pindex->GetAncestor(chain.Height()) == chain.Tip()) {
                 return chain.Tip();
             }
         }
@@ -562,7 +566,7 @@ bool CheckSequenceLocks(const CTransaction &tx, int flags, LockPoints* lp, bool 
             // then these LockPoints do not depend on any historical block. Avoid
             // asking lazy shadowfork indexes to materialize the genesis ancestor
             // for version-2 transactions whose sequences disable BIP68.
-            if (lockPair.first == -1 && lockPair.second == -1) {
+            if (Params().GetConsensus(0).fShadowForkMode && lockPair.first == -1 && lockPair.second == -1) {
                 lp->maxInputBlock = NULL;
             } else if (IsBelowShadowForkStartupCutWindow(maxInputHeight)) {
                 // Shadowfork prepared volumes can contain very old inherited
@@ -3877,27 +3881,22 @@ static void LoadBlockTreeFlags()
 
     fTxIndex = false;
     pblocktree->ReadFlag("txindex", fTxIndex);
-    LogPrintf("%s: transaction index %s\n", __func__, fTxIndex ? "enabled" : "disabled");
+    LogPrintf("%s: transaction index %s\n", "LoadBlockIndexDB", fTxIndex ? "enabled" : "disabled");
 }
 
 static bool LoadBlockFileInfoFromBlockTree()
 {
-    if (!pblocktree->ReadLastBlockFile(nLastBlockFile)) {
-        nLastBlockFile = 0;
-        vinfoBlockFile.clear();
-        vinfoBlockFile.resize(1);
-        return true;
-    }
-
+    // Upstream semantics; the explicit reset lets the shadow fork snapshot
+    // path call this more than once.
+    nLastBlockFile = 0;
     vinfoBlockFile.clear();
+    pblocktree->ReadLastBlockFile(nLastBlockFile);
     vinfoBlockFile.resize(nLastBlockFile + 1);
-    LogPrintf("%s: last block file = %i\n", __func__, nLastBlockFile);
+    LogPrintf("%s: last block file = %i\n", "LoadBlockIndexDB", nLastBlockFile);
     for (int nFile = 0; nFile <= nLastBlockFile; nFile++) {
         pblocktree->ReadBlockFileInfo(nFile, vinfoBlockFile[nFile]);
     }
-    if (!vinfoBlockFile.empty()) {
-        LogPrintf("%s: last block file info: %s\n", __func__, vinfoBlockFile[nLastBlockFile].ToString());
-    }
+    LogPrintf("%s: last block file info: %s\n", "LoadBlockIndexDB", vinfoBlockFile[nLastBlockFile].ToString());
     for (int nFile = nLastBlockFile + 1; true; nFile++) {
         CBlockFileInfo info;
         if (pblocktree->ReadBlockFileInfo(nFile, info)) {
@@ -4447,7 +4446,7 @@ bool static LoadBlockIndexDBFromLevelDB(const CChainParams& chainparams)
 
     if (!pblocktree->LoadBlockIndexGuts(InsertBlockIndex))
         return false;
-    LogPrintf("%s: loaded %u block index entries in %dms\n",
+    LogPrint("bench", "%s: loaded %u block index entries in %dms\n",
         __func__, (unsigned int)mapBlockIndex.size(), GetTimeMillis() - nLoadStart);
 
     boost::this_thread::interruption_point();
@@ -4455,7 +4454,7 @@ bool static LoadBlockIndexDBFromLevelDB(const CChainParams& chainparams)
     // Calculate nChainWork
     const int64_t nSortStart = GetTimeMillis();
     std::vector<std::pair<int, CBlockIndex*> > vSortedByHeight = GetBlockIndexByHeight();
-    LogPrintf("%s: sorted block index by height in %dms\n",
+    LogPrint("bench", "%s: sorted block index by height in %dms\n",
         __func__, GetTimeMillis() - nSortStart);
 
     const int64_t nPostProcessStart = GetTimeMillis();
@@ -4492,7 +4491,7 @@ bool static LoadBlockIndexDBFromLevelDB(const CChainParams& chainparams)
         if (pindex->IsValid(BLOCK_VALID_TREE) && (pindexBestHeader == NULL || CBlockIndexWorkComparator()(pindexBestHeader, pindex)))
             pindexBestHeader = pindex;
     }
-    LogPrintf("%s: post-processed block index in %dms (shadowfork_fast_candidates=%d)\n",
+    LogPrint("bench", "%s: post-processed block index in %dms (shadowfork_fast_candidates=%d)\n",
         __func__, GetTimeMillis() - nPostProcessStart, fShadowForkFastCandidates);
 
     // Load block file info
@@ -4531,7 +4530,7 @@ bool static LoadBlockIndexDBFromLevelDB(const CChainParams& chainparams)
         PruneBlockIndexCandidates();
     }
 
-    LogPrintf("%s: hashBestChain=%s height=%d date=%s progress=%f\n", __func__,
+    LogPrintf("%s: hashBestChain=%s height=%d date=%s progress=%f\n", "LoadBlockIndexDB",
         chainActive.Tip()->GetBlockHash().ToString(), chainActive.Height(),
         DateTimeStrFormat("%Y-%m-%d %H:%M:%S", chainActive.Tip()->GetBlockTime()),
         GuessVerificationProgress(chainparams.TxData(), chainActive.Tip()));
@@ -4568,11 +4567,13 @@ bool static LoadBlockIndexDB(const CChainParams& chainparams)
         }
     }
 
-    if (TryLoadShadowForkSnapshot(chainparams)) {
-        return true;
+    if (chainparams.GetConsensus(0).fShadowForkMode) {
+        if (TryLoadShadowForkSnapshot(chainparams)) {
+            return true;
+        }
+        // Discard any partial lazy state before the full blocks/index scan.
+        UnloadBlockIndex();
     }
-
-    UnloadBlockIndex();
     return LoadBlockIndexDBFromLevelDB(chainparams);
 }
 

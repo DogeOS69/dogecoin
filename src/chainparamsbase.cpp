@@ -120,10 +120,10 @@ std::string ChainNameFromCommandLine()
         throw std::runtime_error("-shadowfork is not available: this binary was built without --enable-shadowfork.");
 #endif
 
-    // Count how many chain types are specified
-    int nChainTypes = fRegTest + fTestNet + fShadowFork;
-    if (nChainTypes > 1)
-        throw std::runtime_error("Only one chain type can be specified: -regtest, -testnet, or -shadowfork.");
+    if (fTestNet && fRegTest)
+        throw std::runtime_error("Invalid combination of -regtest and -testnet.");
+    if (fShadowFork && (fTestNet || fRegTest))
+        throw std::runtime_error("-shadowfork cannot be combined with -regtest or -testnet; use -shadowforkchain to select the source chain.");
 
     if (fShadowFork)
         return CBaseChainParams::SHADOWFORK;
