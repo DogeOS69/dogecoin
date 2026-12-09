@@ -2006,16 +2006,18 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
     // before the first had been spent.  Since those coinbases are sufficiently buried its no longer possible to create further
     // duplicate transactions descending from the known pairs either.
     // If we're on the known chain at height greater than where BIP34 activated, we can save the db accesses needed for the BIP30 check.
-    if (chainparams.GetConsensus(0).fShadowForkMode) {
-        // Shadow forks inherit an already-validated post-BIP34 chain and only
-        // append new local blocks. Avoid forcing a deep historical ancestor load
-        // just to prove the inherited chain reached the known BIP34 checkpoint.
-        fEnforceBIP30 = false;
+    const int nBIP34Height = chainparams.GetConsensus(0).BIP34Height;
+    CBlockIndex *pindexBIP34height;
+    if (chainparams.GetConsensus(0).fShadowForkMode && pindex->pprev->nHeight >= nBIP34Height &&
+        chainActive.Contains(pindex->pprev)) {
+        // Same ancestor as GetAncestor() below, looked up by height so that a
+        // lazy shadow fork index doesn't hydrate the whole skip path.
+        pindexBIP34height = chainActive[nBIP34Height];
     } else {
-        CBlockIndex *pindexBIP34height = pindex->pprev->GetAncestor(chainparams.GetConsensus(0).BIP34Height);
-        //Only continue to enforce if we're below BIP34 activation height or the block hash at that height doesn't correspond.
-        fEnforceBIP30 = fEnforceBIP30 && (!pindexBIP34height || !(pindexBIP34height->GetBlockHash() == chainparams.GetConsensus(0).BIP34Hash));
+        pindexBIP34height = pindex->pprev->GetAncestor(nBIP34Height);
     }
+    //Only continue to enforce if we're below BIP34 activation height or the block hash at that height doesn't correspond.
+    fEnforceBIP30 = fEnforceBIP30 && (!pindexBIP34height || !(pindexBIP34height->GetBlockHash() == chainparams.GetConsensus(0).BIP34Hash));
 
     if (fEnforceBIP30) {
         for (const auto& tx : block.vtx) {
@@ -3327,7 +3329,7 @@ bool ContextualCheckBlock(const CBlock& block, CValidationState& state, const CB
     //   {0xaa, 0x21, 0xa9, 0xed}, and the following 32 bytes are SHA256^2(witness root, witness nonce). In case there are
     //   multiple, the last one is used.
     bool fHaveWitness = false;
-    if (IsWitnessEnabled(pindexPrev, consensusParams)) {
+    if (VersionBitsState(pindexPrev, consensusParams, Consensus::DEPLOYMENT_SEGWIT, versionbitscache) == THRESHOLD_ACTIVE) {
         int commitpos = GetWitnessCommitmentIndex(block);
         if (commitpos != -1) {
             bool malleated = false;

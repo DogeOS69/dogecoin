@@ -38,6 +38,8 @@ import time
 from test_framework.mininode import CTransaction, CTxIn, CTxOut, COutPoint, sha256
 from test_framework.script import CScript, OP_0, OP_CHECKSIG, OP_DUP, OP_HASH160, OP_EQUALVERIFY
 from io import BytesIO
+from test_framework.blocktools import create_block, create_coinbase
+from test_framework.mininode import COIN
 
 import struct
 
@@ -117,6 +119,9 @@ class ShadowForkTest(BitcoinTestFramework):
 
         self.log.info("Testing sentinel signature bypass...")
         self.test_sentinel_signature()
+
+        self.log.info("Testing CSV/segwit are not active (consensus) while BIP68 stays mempool policy...")
+        self.test_csv_segwit_not_active()
 
     def test_flag_validation(self):
         """Test strict -shadowfork/-shadowforkheight parsing and the capability marker."""
@@ -315,14 +320,22 @@ class ShadowForkTest(BitcoinTestFramework):
         node.sendrawtransaction(signed_tx['hex'])
         self.log.info("Coinbase spend after 1 block maturity succeeded")
 
-    def sentinel_spend_hex(self, node, txid, vout, amount, script_sig_items):
-        """Build a raw tx spending txid:vout to a fresh address with the given scriptSig."""
+    def sentinel_spend_tx(self, node, txid, vout, amount, script_sig_items, version=None, sequence=None):
+        """Build a tx spending txid:vout to a fresh address with the given scriptSig."""
         dest = node.getnewaddress()
         raw = node.createrawtransaction([{"txid": txid, "vout": vout}], {dest: amount - 1})
         tx = CTransaction()
         tx.deserialize(BytesIO(hex_str_to_bytes(raw)))
+        if version is not None:
+            tx.nVersion = version
+        if sequence is not None:
+            tx.vin[0].nSequence = sequence
         tx.vin[0].scriptSig = CScript(script_sig_items)
-        return bytes_to_hex_str(tx.serialize())
+        tx.rehash()
+        return tx
+
+    def sentinel_spend_hex(self, node, txid, vout, amount, script_sig_items):
+        return bytes_to_hex_str(self.sentinel_spend_tx(node, txid, vout, amount, script_sig_items).serialize())
 
     def mature_utxo(self, node, mine):
         """Return a spendable wallet UTXO {txid, vout, amount, address}."""
@@ -380,6 +393,46 @@ class ShadowForkTest(BitcoinTestFramework):
         spend = self.sentinel_spend_hex(plain, utxo['txid'], utxo['vout'], utxo['amount'],
                                         [SENTINEL_SIG, pubkey])
         assert_raises_jsonrpc_message(plain, spend)
+
+
+    def test_csv_segwit_not_active(self):
+        """Dogecoin never activated BIP9 CSV or segwit; shadow forks must not either."""
+        node = self.nodes[0]
+        softforks = node.getblockchaininfo()['bip9_softforks']
+        assert_equal(softforks['csv']['status'], 'failed')
+        # segwit is omitted entirely when the source chain never deployed it.
+        assert softforks.get('segwit', {'status': 'failed'})['status'] == 'failed', softforks
+
+        # A version-2 tx whose input carries an unsatisfied 100-block relative lock.
+        utxo = self.mature_utxo(node, lambda a: node.generatetoaddress(2, a))
+        pubkey = hex_str_to_bytes(node.validateaddress(utxo['address'])['pubkey'])
+        tx = self.sentinel_spend_tx(node, utxo['txid'], utxo['vout'], utxo['amount'],
+                                    [SENTINEL_SIG, pubkey], version=2, sequence=100)
+        tx_hex = bytes_to_hex_str(tx.serialize())
+
+        # Mempool policy still enforces BIP68 ...
+        assert_raises_jsonrpc_message(node, tx_hex, "non-BIP68-final")
+
+        # ... but consensus does not: a block containing the tx is accepted.
+        tip = node.getbestblockhash()
+        tip_header = node.getblockheader(tip)
+        height = tip_header['height'] + 1
+        coinbase = create_coinbase(height)
+        coinbase.vout[0].nValue = 1 * COIN
+        coinbase.rehash()
+        block = create_block(int(tip, 16), coinbase, tip_header['time'] + 1)
+        block.vtx.append(tx)
+        block.hashMerkleRoot = block.calc_merkle_root()
+        block.rehash()
+        assert_equal(node.submitblock(bytes_to_hex_str(block.serialize())), None)
+        assert_equal(node.getbestblockhash(), block.hash)
+        assert tx.hash in node.getblock(block.hash)['tx']
+
+        # Locally mined blocks carry no witness commitment.
+        mined = node.generatetoaddress(1, node.getnewaddress())[0]
+        coinbase_tx = node.getblock(mined, 2)['tx'][0]
+        for out in coinbase_tx['vout']:
+            assert not out['scriptPubKey']['hex'].startswith('6a24aa21a9ed')
 
 
 if __name__ == '__main__':

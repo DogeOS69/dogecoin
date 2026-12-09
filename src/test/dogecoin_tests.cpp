@@ -6,6 +6,11 @@
 #include "chainparams.h"
 #include "dogecoin.h"
 #include "test/test_bitcoin.h"
+#include "util.h"
+
+#include <string>
+#include <utility>
+#include <vector>
 
 #include <boost/test/unit_test.hpp>
 
@@ -243,6 +248,40 @@ BOOST_AUTO_TEST_CASE(hardfork_parameters)
     BOOST_CHECK_EQUAL(auxpowHighParams.nPowTargetTimespan, 60);
     BOOST_CHECK_EQUAL(auxpowHighParams.fAllowLegacyBlocks, false);
     BOOST_CHECK_EQUAL(auxpowHighParams.fDigishieldDifficultyCalculation, true);
+}
+
+// Shadow fork params continue from the source chain's current consensus
+// rules, so block subsidies and post-activation fields match the source at
+// modern heights.
+BOOST_AUTO_TEST_CASE(shadowfork_uses_post_activation_source_consensus)
+{
+    const uint256 prevHash = uint256S("0");
+    const std::vector<std::pair<std::string, int> > cases = {
+        {CBaseChainParams::MAIN, 5500000},
+        {CBaseChainParams::TESTNET, 30000000},
+    };
+    for (const auto& c : cases) {
+        const std::string chainArg = "-shadowforkchain=" + c.first;
+        const char* argv[] = {"test_dogecoin", chainArg.c_str()};
+        ParseParameters(2, argv);
+        SelectParams(CBaseChainParams::SHADOWFORK);
+
+        const Consensus::Params& shadow = Params().GetConsensus(c.second);
+        const Consensus::Params& source = Params(c.first).GetConsensus(c.second);
+        BOOST_CHECK(shadow.fShadowForkMode);
+        BOOST_CHECK_EQUAL(GetDogecoinBlockSubsidy(c.second, shadow, prevHash),
+                          GetDogecoinBlockSubsidy(c.second, source, prevHash));
+        BOOST_CHECK_EQUAL(GetDogecoinBlockSubsidy(c.second, shadow, prevHash), 10000 * COIN);
+        BOOST_CHECK_EQUAL(shadow.fDigishieldDifficultyCalculation, source.fDigishieldDifficultyCalculation);
+        BOOST_CHECK_EQUAL(shadow.nPowTargetTimespan, source.nPowTargetTimespan);
+        BOOST_CHECK_EQUAL(shadow.nAuxpowChainId, source.nAuxpowChainId);
+        BOOST_CHECK_EQUAL(shadow.BIP34Height, source.BIP34Height);
+        BOOST_CHECK(shadow.BIP34Hash == source.BIP34Hash);
+    }
+
+    const char* argv[] = {"test_dogecoin"};
+    ParseParameters(1, argv);
+    SelectParams(CBaseChainParams::MAIN);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

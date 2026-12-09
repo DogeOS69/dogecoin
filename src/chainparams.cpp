@@ -12,6 +12,7 @@
 #include "utilstrencodings.h"
 
 #include <assert.h>
+#include <limits>
 
 #include <boost/assign/list_of.hpp>
 
@@ -549,8 +550,10 @@ public:
         // 3. Bootstrap data (copied blocks/chainstate) is fully consistent
         genesis = pSourceParams->GenesisBlock();
 
-        // Copy base consensus from source (will be modified below)
-        consensus = pSourceParams->GetConsensus(0);
+        // Copy the source chain's current (post-activation) consensus rules;
+        // the shadow chain continues from the source tip, not from genesis.
+        // Overridden below where shadow mode differs.
+        consensus = pSourceParams->GetConsensus(std::numeric_limits<uint32_t>::max());
 
         // Shadow fork specific overrides
         consensus.fShadowForkMode = true;
