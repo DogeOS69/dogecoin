@@ -141,6 +141,18 @@ BOOST_AUTO_TEST_CASE(shadowfork_flag_parsing)
     BOOST_CHECK_EQUAL(ShadowForkHeightFromCommandLine(), 0);
     ResetArgs("-shadowfork -shadowforkheight=5000000");
     BOOST_CHECK_EQUAL(ShadowForkHeightFromCommandLine(), 5000000);
+    ResetArgs("-shadowforkheight=tip");
+    BOOST_CHECK_EQUAL(ShadowForkHeightFromCommandLine(), SHADOWFORK_HEIGHT_TIP);
+    for (const char* value : {"TIP", "tip1", "-2"}) {
+        ResetArgs(std::string("-shadowforkheight=") + value);
+        BOOST_CHECK_THROW(ShadowForkHeightFromCommandLine(), std::runtime_error);
+    }
+    for (const char* value : {" tip", "tip "}) {
+        const std::string arg = std::string("-shadowforkheight=") + value;
+        const char* argv[] = {"test_dogecoin", arg.c_str()};
+        ParseParameters(2, argv);
+        BOOST_CHECK_THROW(ShadowForkHeightFromCommandLine(), std::runtime_error);
+    }
     ResetArgs("-shadowforkheight=-1");
     BOOST_CHECK_THROW(ShadowForkHeightFromCommandLine(), std::runtime_error);
     ResetArgs("-shadowforkheight=12abc");

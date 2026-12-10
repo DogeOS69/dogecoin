@@ -57,6 +57,7 @@ std::string ChainNameFromCommandLine();
 /** Space-separated capability tokens (see doc/shadowfork.md):
  *  shadowfork-flags-v2: strict -shadowfork / -shadowforkheight flag pair;
  *  shadowfork-cut-v1: the startup cut is recorded and kept across restarts;
+ *  shadowfork-cut-tip-v1: -shadowforkheight=tip records the loaded tip;
  *  shadowfork-snapshot-v3: builds and reads block-index snapshot format 3. */
 extern const char* const SHADOWFORK_CAPABILITIES;
 
@@ -70,10 +71,12 @@ bool ShadowForkEnabledFromCommandLine();
 
 /**
  * Strict parse of -shadowforkheight. Returns -1 when the flag is absent
- * (no startup cut: fork at the loaded tip), otherwise the requested height
+ * (no startup cut: fork at the loaded tip), SHADOWFORK_HEIGHT_TIP for the exact
+ * value "tip" (resolve once after loading), otherwise the requested height
  * (0 = genesis). Throws std::runtime_error for malformed or out-of-range
  * values.
  */
+static const int SHADOWFORK_HEIGHT_TIP = -2;
 int ShadowForkHeightFromCommandLine();
 
 /**

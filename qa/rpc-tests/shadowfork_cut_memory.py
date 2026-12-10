@@ -179,9 +179,14 @@ class ShadowForkCutMemoryTest(BitcoinTestFramework):
         info = node.getblockchaininfo()
         assert_equal(info['headers'], SOURCE_HEIGHT + 3)
 
+        # A fully stored branch above the active tip, left invalidated on disk.
+        self.above_tip = node.generatetoaddress(4, node.getnewaddress())
+        node.invalidateblock(self.above_tip[0])
+        assert_equal(node.getbestblockhash(), main[-1])
+
         self.main = main
         self.mine_address = node.getnewaddress()
-        self.all_hashes = (main + self.valid_low + self.invalid_low + self.valid_high + self.invalid_high +
+        self.all_hashes = (main + self.above_tip + self.valid_low + self.invalid_low + self.valid_high + self.invalid_high +
                            [b.hash for b in headers_low + unlinked + headers_high + headers_best])
         stop_node(node, 0)
         self.nodes = []
@@ -287,6 +292,7 @@ class ShadowForkCutMemoryTest(BitcoinTestFramework):
         for name, args in (("fast", cut), ("nofast", cut + ["-shadowforkfastblockindexcandidates=0"]),
                            ("trusted", cut + ["-shadowforktruststartupcut=1"]),
                            ("at-tip", ["-shadowforkheight=%d" % SOURCE_HEIGHT]),
+                           ("tip", ["-shadowforkheight=tip"]),
                            ("at-genesis", ["-shadowforkheight=0"]),
                            ("tie-nofast", ["-shadowforkheight=%d" % TIE_HEIGHT, "-shadowforkfastblockindexcandidates=0"])):
             self.test_verify(name, args)
@@ -296,6 +302,7 @@ class ShadowForkCutMemoryTest(BitcoinTestFramework):
         for name, args in (("fast", cut), ("nofast", cut + ["-shadowforkfastblockindexcandidates=0"]),
                            ("trusted", cut + ["-shadowforktruststartupcut=1"]),
                            ("at-tip", ["-shadowforkheight=%d" % SOURCE_HEIGHT]),
+                           ("tip", ["-shadowforkheight=tip"]),
                            ("at-genesis", ["-shadowforkheight=0"])):
             self.reference[name] = self.test_restart_matches(name, args)
         state = self.reference["fast"]
@@ -307,7 +314,10 @@ class ShadowForkCutMemoryTest(BitcoinTestFramework):
         assert_equal(statuses[self.unlinked[1]], 'headers-only')
         assert_equal(len(state['tips']), 5)  # active, valid, invalid, headers-only, unlinked
         assert_equal(self.reference["at-tip"]['info']['headers'], SOURCE_HEIGHT)
+        assert_equal(self.reference["tip"], self.reference["at-tip"])
         assert_equal(len(self.reference["at-genesis"]['tips']), 1)
+
+        self.test_tip_cut()
 
         self.log.info("Behaviour after the in-memory cut: unlinked parent, branch switch, mining")
         self.test_behaviour_after_cut()
@@ -321,6 +331,42 @@ class ShadowForkCutMemoryTest(BitcoinTestFramework):
         if self.options.usesnapshot:
             self.log.info("Snapshot load that falls back to the upstream loader; with vs without the snapshot")
             self.test_snapshot_fallback()
+
+    def test_tip_cut(self):
+        # With no disconnect needed, mid-disconnect is unreachable. All other
+        # durability boundaries must recover using the original numeric record.
+        for failpoint in (None, "after-pending", "after-flush", "after-sync",
+                          "mid-purge", "before-applied", "after-applied"):
+            base = self.make_instance("tip-" + str(failpoint))
+            args = ["-shadowforkheight=tip"]
+            if failpoint:
+                self.run_until_exit(base, args + ["-shadowforktestfailpoint=" + failpoint,
+                                                  "-shadowforkcutpurgebatch=1"],
+                                    "Shadow fork test failpoint %s reached" % failpoint)
+            node = self.start(base, args)
+            assert_equal(node.getblockcount(), SOURCE_HEIGHT)
+            for h in self.above_tip:
+                try:
+                    node.getblockheader(h)
+                except Exception as e:
+                    assert "Block not found" in str(e)
+                else:
+                    raise AssertionError("inherited block above tip survived")
+            mined = node.generatetoaddress(2, self.mine_address)
+            self.stop(node, base)
+            node = self.start(base, args)
+            assert_equal(node.getbestblockhash(), mined[-1])
+            node.invalidateblock(mined[0])
+            assert_equal(node.getbestblockhash(), self.main[-1])
+            node.reconsiderblock(mined[0])
+            assert_equal(node.getbestblockhash(), mined[-1])
+            self.stop(node, base)
+            # A numeric restart matches the saved height, not the mined tip.
+            node = self.start(base, ["-shadowforkheight=%d" % SOURCE_HEIGHT])
+            assert_equal(node.getbestblockhash(), mined[-1])
+            self.stop(node, base)
+            self.run_until_exit(base, ["-shadowforkheight=%d" % (SOURCE_HEIGHT + 2)],
+                                "was cut at height %d" % SOURCE_HEIGHT)
 
     def test_verify(self, name, args):
         base = self.make_instance("verify-" + name)

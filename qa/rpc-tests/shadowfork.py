@@ -134,7 +134,7 @@ class ShadowForkTest(BitcoinTestFramework):
 
     def test_flag_validation(self):
         """Test strict -shadowfork/-shadowforkheight parsing and the capability marker."""
-        assert_equal(self.nodes[0].getnetworkinfo()['shadowfork_capabilities'], 'shadowfork-flags-v2 shadowfork-cut-v1 shadowfork-snapshot-v3')
+        assert_equal(self.nodes[0].getnetworkinfo()['shadowfork_capabilities'], 'shadowfork-flags-v2 shadowfork-cut-v1 shadowfork-snapshot-v3 shadowfork-cut-tip-v1')
         stop_node(self.nodes[0], 0)
         # Legacy height form is rejected rather than read as a height.
         self.assert_node_start_fails(["-shadowfork=200"], "-shadowfork no longer takes a height. Use -shadowfork -shadowforkheight=200")

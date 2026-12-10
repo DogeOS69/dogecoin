@@ -42,7 +42,7 @@ startup. It also doesn't compile the sentinel-signature checker. On non-shadow
 chains a `--enable-shadowfork` binary behaves like upstream.
 
 `dogecoind -version` prints `Shadow fork capabilities: shadowfork-flags-v2
-shadowfork-cut-v1 shadowfork-snapshot-v3` on binaries built with the flag. In shadow mode,
+shadowfork-cut-v1 shadowfork-snapshot-v3 shadowfork-cut-tip-v1` on binaries built with the flag. In shadow mode,
 `getnetworkinfo` also reports `shadowfork_capabilities`. The tokens are
 space-separated:
 
@@ -50,6 +50,8 @@ space-separated:
   `-shadowforkheight`.
 - `shadowfork-cut-v1`: the startup cut is recorded in the block index and
   kept across restarts (see "Startup cut" below).
+- `shadowfork-cut-tip-v1`: `-shadowforkheight=tip` cuts at the loaded active tip
+  on first start and keeps the recorded numeric cut on later starts.
 - `shadowfork-snapshot-v3`: `-buildshadowforksnapshot` writes, and
   `-shadowforkusesnapshot` reads, block-index snapshot format 3 (see
   "Block-index snapshots" below). Older snapshot files are ignored; rebuild
@@ -79,7 +81,7 @@ Without the copy, the node starts a fresh chain from the source genesis.
 |---|---|
 | `-shadowfork` | Enable shadow mode. Strict boolean: `-shadowfork`, `=1`, `=0`, `-noshadowfork`. Any other value is an error. In particular the old `-shadowfork=<height>` form fails with a migration hint. |
 | `-shadowforkchain=main\|test\|regtest` | Source chain whose data, genesis, address prefixes and current consensus rules are inherited (default `main`). |
-| `-shadowforkheight=<n>` | Cut the loaded source chain back to height `n` on first start (`0` = genesis). Omit to fork at the loaded tip. Requires `-shadowfork`. See [Startup cut](#startup-cut). |
+| `-shadowforkheight=<n\|tip>` | Cut the loaded source chain back to height `n` on first start (`0` = genesis). Use `tip` to cut at the loaded active-chain tip. Omit to fork there without a cut. Requires `-shadowfork`. See [Startup cut](#startup-cut). |
 | `-shadowforkmaturity=<n>` | Coinbase maturity on the shadow chain (default 1). |
 
 Block files are read and written with the source chain's disk magic, so the
@@ -122,9 +124,18 @@ New source-chain blocks are fed to a shadow node over RPC (`submitblock`).
 With `-shadowforkheight=<n>`, the first start disconnects the copied chain
 back to height `n` and then **erases every inherited block-index entry above
 `n`**, including side branches. The node then behaves as if it had never seen
-those blocks. The cut is recorded in the block database:
+those blocks.
+
+`-shadowforkheight=tip` resolves `n` to the loaded active-chain tip on first
+start, then uses exactly the same cut and numeric record. It erases inherited
+side branches and headers above that tip, so invalidating newly mined blocks
+returns to the cut tip instead of activating an inherited higher branch.
+Omitting the flag performs no cut and creates no record. Both cut forms record
+the numeric height in the block database:
+
 - Later starts keep the cut and any blocks mined since. `-shadowforkheight`
-  may be repeated with the same value or omitted. A different value is a
+  may be repeated with the same numeric value, set to `tip`, or omitted.
+  `tip` keeps the record and never resolves again. A different numeric value is a
   startup error.
 - The cut survives a crash at any point; the next start finishes it.
 - Inherited source blocks above `n` can be fed back with `submitblock`. They
