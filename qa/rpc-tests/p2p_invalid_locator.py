@@ -31,13 +31,6 @@ class TestNode(SingleNodeConnCB):
     def on_close(self, conn):
         self.disconnected = True
 
-    def wait_for_verack(self):
-        while True:
-            with mininode_lock:
-                if self.verack_received:
-                    return
-            time.sleep(0.05)
-
     def wait_for_block(self, blockhash, timeout=60):
         test_function = lambda: self.last_block != None and self.last_block.sha256 == blockhash
         assert(wait_until(test_function, timeout=timeout))

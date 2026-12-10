@@ -1518,12 +1518,9 @@ class NodeConnCB(object):
     # Tests may want to use this as a signal that the test can begin.
     # This can be called from the testing thread, so it needs to acquire the
     # global lock.
-    def wait_for_verack(self):
-        while True:
-            with mininode_lock:
-                if self.verack_received:
-                    return
-            time.sleep(0.05)
+    def wait_for_verack(self, timeout=60):
+        if not wait_until(lambda: self.verack_received, timeout=timeout):
+            raise AssertionError("No verack received within %d seconds" % timeout)
 
     def deliver(self, conn, message):
         deliver_sleep = self.get_deliver_sleep_time()
@@ -1649,7 +1646,6 @@ class NodeConn(asyncore.dispatcher):
         self.log = logging.getLogger("NodeConn(%s:%d)" % (dstaddr, dstport))
         self.dstaddr = dstaddr
         self.dstport = dstport
-        self.create_socket(socket.AF_INET, socket.SOCK_STREAM)
         self.sendbuf = b""
         self.recvbuf = b""
         self.ver_send = 209
@@ -1671,14 +1667,24 @@ class NodeConn(asyncore.dispatcher):
             vt.addrFrom.port = 0
             self.send_message(vt, True)
 
+        self.rpc = rpc
+
         print('MiniNode: Connecting to Dogecoin Node IP # ' + dstaddr + ':' \
             + str(dstport))
 
-        try:
-            self.connect((dstaddr, dstport))
-        except:
-            self.handle_close()
-        self.rpc = rpc
+        # create_socket() adds the socket to mininode_socket_map, where
+        # NetworkThread may poll it straight away. Polling a TCP socket that
+        # has not started connecting reports POLLHUP, which would close this
+        # connection before it is made (and wait_for_verack() would never
+        # return). NetworkThread calls writable(), which takes mininode_lock,
+        # before it polls a socket, so holding the lock until connect() has
+        # been called keeps it from polling the socket too early.
+        with mininode_lock:
+            self.create_socket(socket.AF_INET, socket.SOCK_STREAM)
+            try:
+                self.connect((dstaddr, dstport))
+            except:
+                self.handle_close()
 
     def show_debug_msg(self, msg):
         self.log.debug(msg)
@@ -1822,10 +1828,10 @@ class NetworkThread(Thread):
             # We check for whether to disconnect outside of the asyncore
             # loop to workaround the behavior of asyncore when using
             # select
-            disconnected = []
-            for fd, obj in mininode_socket_map.items():
-                if obj.disconnect:
-                    disconnected.append(obj)
+            # Copy the map under the lock: the test thread adds connections
+            # to it concurrently.
+            with mininode_lock:
+                disconnected = [obj for obj in list(mininode_socket_map.values()) if obj.disconnect]
             [ obj.handle_close() for obj in disconnected ]
             asyncore.loop(0.1, use_poll=True, map=mininode_socket_map, count=1)
 

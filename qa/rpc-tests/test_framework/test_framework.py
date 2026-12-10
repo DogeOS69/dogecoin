@@ -159,6 +159,7 @@ class BitcoinTestFramework(object):
             traceback.print_tb(sys.exc_info()[2])
         except KeyboardInterrupt as e:
             print("Exiting after " + repr(e))
+            traceback.print_tb(sys.exc_info()[2])
 
         if not self.options.noshutdown:
             print("Stopping nodes")

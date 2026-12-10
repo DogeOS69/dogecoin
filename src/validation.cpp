@@ -3235,8 +3235,11 @@ bool ContextualCheckBlockHeader(const CBlockHeader& block, CValidationState& sta
     // Shadow fork mode: skip block type and nBits checks. Both legacy (mined)
     // and AuxPoW (imported) blocks are accepted. nBits cannot be validated because
     // the flattened consensus params produce incorrect difficulty for canonical
-    // blocks at post-activation heights. CheckBlockHeader still verifies the
-    // block hash meets the claimed nBits target.
+    // blocks at post-activation heights. Proof of work against the claimed
+    // nBits is checked (in CheckBlockHeader) only when instant mining is off
+    // (-shadowforkinstantmining=0); with instant mining on (the default) the
+    // shadow fork's block-acceptance paths pass fCheckPOW=false and no proof
+    // of work is checked at all.
     if (!consensusParams.fShadowForkMode) {
         // Disallow legacy blocks after merge-mining start.
         if (!consensusParams.fAllowLegacyBlocks

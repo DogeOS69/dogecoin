@@ -61,6 +61,15 @@ Run all possible tests with
 By default, tests will be run in parallel. To specify how many jobs to run,
 append `-parallel=n` (default n=4).
 
+A test that runs longer than 30 minutes is interrupted and reported as failed;
+if it does not exit within 60 seconds, it and the nodes it started are killed.
+Creating the cached datadirs has the same limit. Change it with
+`-timeout=<seconds>`, or disable it with `-timeout=0`; slow `-extended` tests
+such as `pruning.py` may need more. On POSIX systems, anything a test leaves
+running when it exits is killed, unless you pass `--noshutdown`. A timed-out
+test, or a run you interrupt with Ctrl-C, is cleaned up even with
+`--noshutdown`.
+
 If you want to create a basic coverage report for the rpc test suite, append `--coverage`.
 
 Possible options, which apply to each individual test run:

@@ -4,9 +4,13 @@
 
 set -e
 
-# Detect if we're in an externally-managed environment (PEP 668)
+# Inside a virtualenv pip refuses --user; install into the venv instead.
+# Otherwise install per user, and detect an externally-managed environment (PEP 668).
 PIP_ARGS="--user"
-if python3 -c "import sys; sys.exit(0 if hasattr(sys, 'base_prefix') else 1)" 2>/dev/null; then
+if python3 -c "import sys; sys.exit(0 if sys.prefix != sys.base_prefix else 1)" 2>/dev/null; then
+    echo "Detected virtualenv at $(python3 -c 'import sys; print(sys.prefix)'); installing into it"
+    PIP_ARGS=""
+else
     # Check for externally-managed marker
     STDLIB_PATH=$(python3 -c "import sysconfig; print(sysconfig.get_path('stdlib'))")
     if [ -f "$STDLIB_PATH/EXTERNALLY-MANAGED" ]; then
