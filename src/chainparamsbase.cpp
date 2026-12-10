@@ -134,7 +134,7 @@ std::string ChainNameFromCommandLine()
     return CBaseChainParams::MAIN;
 }
 
-const char* const SHADOWFORK_CAPABILITIES = "shadowfork-flags-v2 shadowfork-cut-v1 shadowfork-snapshot-v3";
+const char* const SHADOWFORK_CAPABILITIES = "shadowfork-flags-v2 shadowfork-cut-v1 shadowfork-snapshot-v3 shadowfork-cut-tip-v1";
 
 bool ShadowForkEnabledFromCommandLine()
 {
@@ -169,6 +169,8 @@ int ShadowForkHeightFromCommandLine()
 {
     if (!IsArgSet("-shadowforkheight"))
         return -1;
+    if (GetArg("-shadowforkheight", "") == "tip")
+        return SHADOWFORK_HEIGHT_TIP;
     return ParseNonNegativeIntArg("-shadowforkheight", GetArg("-shadowforkheight", ""));
 }
 

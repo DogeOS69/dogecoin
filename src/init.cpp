@@ -476,7 +476,7 @@ std::string HelpMessage(HelpMessageMode mode)
         strUsage += HelpMessageGroup(_("Shadow fork options (dev/testing):"));
         strUsage += HelpMessageOpt("-buildshadowforksnapshot", _("Build or refresh the global shadow fork block-index snapshot from the current source datadir and exit"));
         strUsage += HelpMessageOpt("-shadowfork", _("Enable shadow fork mode on a copy of a source-chain datadir. Never use on a node holding real keys"));
-        strUsage += HelpMessageOpt("-shadowforkheight=<n>", _("In shadow fork mode, cut the loaded source chain back to height <n> on first start (0 = genesis; default: fork at the loaded tip). The cut is recorded in the datadir; later starts keep blocks mined since and refuse a different height"));
+        strUsage += HelpMessageOpt("-shadowforkheight=<n|tip>", _("In shadow fork mode, cut the loaded source chain back to height <n> on first start (0 = genesis; tip = cut at the loaded active tip; default: no cut). The cut is recorded in the datadir; later starts keep blocks mined since and refuse a different numeric height; tip keeps the recorded cut"));
         strUsage += HelpMessageOpt("-shadowforkchain=<chain>", _("Source chain to fork from: main, test, or regtest (default: main)"));
         strUsage += HelpMessageOpt("-shadowforkmaturity=<n>", strprintf(_("Coinbase maturity for shadow fork (default: %d)"), 1));
         strUsage += HelpMessageOpt("-shadowforkfastblockindexcandidates", _("In shadow fork mode, populate block index candidates from the active tip only during startup (default: 1)"));
@@ -959,6 +959,9 @@ bool AppInitParameterInteraction()
         if (nForkHeight >= 0) {
             LogPrintf("Shadow fork mode enabled: source chain %s, startup cut to height %d, maturity=%d\n",
                       GetArg("-shadowforkchain", "main"), nForkHeight, chainparams.GetConsensus(0).nCoinbaseMaturity);
+        } else if (nForkHeight == SHADOWFORK_HEIGHT_TIP) {
+            LogPrintf("Shadow fork mode enabled: source chain %s, startup cut at loaded tip (or recorded cut), maturity=%d\n",
+                      GetArg("-shadowforkchain", "main"), chainparams.GetConsensus(0).nCoinbaseMaturity);
         } else {
             LogPrintf("Shadow fork mode enabled: source chain %s, forking at the loaded tip, maturity=%d\n",
                       GetArg("-shadowforkchain", "main"), chainparams.GetConsensus(0).nCoinbaseMaturity);

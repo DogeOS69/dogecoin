@@ -64,6 +64,11 @@ BOOST_AUTO_TEST_CASE(refuses_unusable_block_databases)
     BOOST_CHECK(Prepare(shadow));
     SetArgs({"-shadowforkchain=regtest", "-shadowforkheight=4"});
     BOOST_CHECK(Prepare(shadow));
+    SetArgs({"-shadowforkchain=regtest", "-shadowforkheight=tip"});
+    BOOST_CHECK(Prepare(shadow));
+    ShadowForkCutRecord saved;
+    BOOST_CHECK(pblocktree->ReadShadowForkCut(saved));
+    BOOST_CHECK_EQUAL(saved.nHeight, 4);
     SetArgs({"-shadowforkchain=regtest", "-shadowforkheight=3"});
     BOOST_CHECK(!Prepare(shadow));
     SetArgs({"-shadowforkchain=regtest", "-shadowforktruststartupcut"});

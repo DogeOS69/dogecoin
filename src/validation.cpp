@@ -5012,7 +5012,10 @@ bool ApplyShadowForkStartupCut(const CChainParams& chainparams, bool& fReloadInd
         if (!GetBoolArg("-shadowforkstartupcut", true)) {
             return true;
         }
-        const int64_t requested_height = ShadowForkHeightFromCommandLine();
+        const int64_t height_arg = ShadowForkHeightFromCommandLine();
+        // Resolve only for a fresh cut. Pending/applied records always supply
+        // the original numeric height, including after mining or a crash.
+        const int64_t requested_height = height_arg == SHADOWFORK_HEIGHT_TIP ? chainActive.Height() : height_arg;
         if (GetBoolArg("-shadowforktruststartupcut", false) && requested_height <= 0) {
             return error("%s: a new trusted shadow fork cut needs a positive -shadowforkheight", __func__);
         }
