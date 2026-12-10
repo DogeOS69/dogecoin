@@ -339,9 +339,10 @@ class ShadowForkSnapshotTest(BitcoinTestFramework):
         assert_equal(node.getblockheader(self.main_hashes[CUT_HEIGHT])['height'], CUT_HEIGHT)
         mined = node.generatetoaddress(4, node.getnewaddress())
         log = self.stop(node, base)
-        # Both the first load and the reload after the cut use the snapshot.
-        assert_equal(log.count(LOADED), 2)
+        # One load: the cut is finished in memory.
+        assert_equal(log.count(LOADED), 1)
         assert "applied; erased" in log
+        assert "finished the cut in memory" in log
         state = self.load_both(base, args, self.snaps, extra_hashes=mined)
         assert_equal(state['best'], mined[-1])
         assert_equal(len(state['tips']), 1)
@@ -399,6 +400,8 @@ class ShadowForkSnapshotTest(BitcoinTestFramework):
         assert_equal(node.getblockcount(), CUT_HEIGHT)
         log = self.stop(node, cut)
         assert NOT_USED in log
+        # The upstream loader's index is finished in memory too.
+        assert "finished the cut in memory" in log
         # After the cut there are no extras left, so the snapshot loads.
         node = self.start(cut, ["-shadowforksnapshotmaxextras=2"], self.snaps)
         assert_equal(node.getblockcount(), CUT_HEIGHT)

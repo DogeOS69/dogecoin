@@ -165,7 +165,14 @@ public:
     bool EraseFlag(const std::string &name, bool fSync = false);
     bool WriteFlagInt(const std::string &name, int nValue, bool fSync = false);
     bool ReadFlagInt(const std::string &name, int &nValue);
-    bool LoadBlockIndexGuts(std::function<CBlockIndex*(const uint256&)> insertBlockIndex);
+    /**
+     * Upstream block-index load. If pfMirrorsDB is given it is set to true only
+     * when the scan read every 'b' record, every key is exactly 'b' + 32 bytes,
+     * every record's header hashes to its key and the iterator reported no
+     * error: then mapBlockIndex holds exactly one entry per record, keyed like
+     * the record (blank parents aside). Loading behaviour is unchanged.
+     */
+    bool LoadBlockIndexGuts(std::function<CBlockIndex*(const uint256&)> insertBlockIndex, bool* pfMirrorsDB = NULL);
     bool HaveShadowForkCut();
     bool ReadShadowForkCut(ShadowForkCutRecord& record);
     bool WriteShadowForkCut(const ShadowForkCutRecord& record);
@@ -175,6 +182,11 @@ public:
      * most nBatchSize; afterBatch runs after each batch. Idempotent.
      */
     bool PurgeBlockIndexAboveHeight(int nHeight, size_t nBatchSize, size_t& nErased, std::function<void()> afterBatch);
+    /**
+     * Erase the block-index records with the given keys, in synced batches of
+     * at most nBatchSize; afterBatch runs after each batch. Idempotent.
+     */
+    bool EraseBlockIndexEntries(const std::vector<const uint256*>& vHashes, size_t nBatchSize, size_t& nErased, std::function<void()> afterBatch);
     /**
      * Visit every block-index record using up to nThreads iterators over
      * disjoint key ranges in parallel. visitor(worker, hash, diskindex) runs on

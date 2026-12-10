@@ -38,7 +38,7 @@ from test_framework.util import (
 CUT_HEIGHT = 100
 SOURCE_HEIGHT = 110
 INSTANCE = 1  # node index used for every instance (one runs at a time)
-FAILPOINTS = ["after-pending", "mid-disconnect", "after-flush", "after-sync", "mid-purge", "before-applied"]
+FAILPOINTS = ["after-pending", "mid-disconnect", "after-flush", "after-sync", "mid-purge", "before-applied", "after-applied"]
 
 
 class ShadowForkCutTest(BitcoinTestFramework):
@@ -157,7 +157,7 @@ class ShadowForkCutTest(BitcoinTestFramework):
 
         self.log.info("Trusted cut: restart passes VerifyDB, crash recovery, mode mismatch")
         self.test_trusted_cut()
-        for failpoint in ("after-pending", "after-flush", "after-sync", "mid-purge"):
+        for failpoint in ("after-pending", "after-flush", "after-sync", "mid-purge", "after-applied"):
             self.test_crash_recovery(failpoint, trusted=True)
 
     def test_ordinary_cut_and_restart(self):
@@ -186,9 +186,12 @@ class ShadowForkCutTest(BitcoinTestFramework):
 
         with open(os.path.join(base, "node%d" % INSTANCE, "shadowfork", "debug.log"), encoding="utf8") as f:
             log = f.read()
+        # The cut start finished the cut in memory, without reloading the index.
+        assert "finished the cut in memory" in log
+        assert "unloaded the block index" not in log
         if self.options.usesnapshot:
-            # Cut start (load, reload after the cut) and both restarts.
-            assert log.count("LoadBlockIndexDBWithSnapshot: loaded") >= 4
+            # Cut start (one load) and both restarts.
+            assert log.count("LoadBlockIndexDBWithSnapshot: loaded") >= 3
             assert "not using the block-index snapshot" not in log
         else:
             assert "LoadBlockIndexDBWithSnapshot" not in log

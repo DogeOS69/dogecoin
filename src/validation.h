@@ -281,8 +281,11 @@ bool BuildShadowForkBlockIndexSnapshot(const CChainParams& chainparams);
 /**
  * In shadow fork mode, start or resume the startup cut to -shadowforkheight
  * (persisted in a cut record, so restarts keep blocks mined after the cut).
- * Sets fReloadIndex when the caller must unload and reload the block index,
- * which finishes the cut (see LoadBlockIndexDB).
+ * A new cut is finished in place: the inherited entries above the cut are
+ * erased from disk and from memory, and the derived block-index state is
+ * rebuilt as a fresh load would build it. When that can't be shown to match a
+ * fresh load, the cut is finished on disk and fReloadIndex is set: the caller
+ * must unload and reload the block index.
  */
 bool ApplyShadowForkStartupCut(const CChainParams& chainparams, bool& fReloadIndex);
 /**

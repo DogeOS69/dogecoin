@@ -48,6 +48,7 @@
 #include <atomic>
 #include <cstdlib>
 #include <sstream>
+#include <thread>
 
 #include <boost/algorithm/string/replace.hpp>
 #include <boost/algorithm/string/join.hpp>
@@ -3678,6 +3679,14 @@ namespace {
  */
 std::vector<CBlockIndex> g_shadowfork_block_index_arena;
 
+/**
+ * True when the loaded mapBlockIndex mirrors blocks/index: one entry per 'b'
+ * record, keyed like the record, from a complete and error-free scan. Set by
+ * the loaders, cleared by UnloadBlockIndex. A shadow fork cut can then erase
+ * the records above the cut by the keys of the map entries above it.
+ */
+bool g_block_index_mirrors_db = false;
+
 bool IsShadowForkArenaBlockIndex(const CBlockIndex* pindex)
 {
     const std::vector<CBlockIndex>& arena = g_shadowfork_block_index_arena;
@@ -3886,6 +3895,7 @@ int ShadowForkSkipHeight(int height)
  */
 static bool LoadBlockIndexDBWithSnapshot(const CChainParams& chainparams)
 {
+    g_block_index_mirrors_db = false;
     const int64_t nStart = GetTimeMillis();
     const bool fShadowForkFastCandidates =
         IsShadowForkOptimizationEnabled(chainparams, "-shadowforkfastblockindexcandidates");
@@ -4134,6 +4144,9 @@ static bool LoadBlockIndexDBWithSnapshot(const CChainParams& chainparams)
         setBlkDataFiles.insert(files.begin(), files.end());
     if (!FinishLoadBlockIndexDB(chainparams, setBlkDataFiles, fShadowForkFastCandidates))
         return false;
+    // Every record was read (ForEachBlockIndexParallel fails on a malformed
+    // key or an iterator error) and every header hashes to its key.
+    g_block_index_mirrors_db = true;
 
     LogPrintf("%s: loaded %u block index entries (%d on the snapshot chain %s, %u others) in %dms "
         "(snapshot read %dms, scan %dms with %d threads, concurrent map insert %dms, others %dms)\n", __func__,
@@ -4148,7 +4161,9 @@ bool static LoadBlockIndexDBFromLevelDB(const CChainParams& chainparams)
     const bool fShadowForkFastCandidates =
         IsShadowForkOptimizationEnabled(chainparams, "-shadowforkfastblockindexcandidates");
 
-    if (!pblocktree->LoadBlockIndexGuts(InsertBlockIndex))
+    g_block_index_mirrors_db = false;
+    bool fMirrorsDB = false;
+    if (!pblocktree->LoadBlockIndexGuts(InsertBlockIndex, &fMirrorsDB))
         return false;
     LogPrint("bench", "%s: loaded %u block index entries in %dms\n",
         __func__, (unsigned int)mapBlockIndex.size(), GetTimeMillis() - nLoadStart);
@@ -4177,7 +4192,45 @@ bool static LoadBlockIndexDBFromLevelDB(const CChainParams& chainparams)
             setBlkDataFiles.insert(pindex->nFile);
         }
     }
-    return FinishLoadBlockIndexDB(chainparams, setBlkDataFiles, fShadowForkFastCandidates);
+    if (!FinishLoadBlockIndexDB(chainparams, setBlkDataFiles, fShadowForkFastCandidates))
+        return false;
+    g_block_index_mirrors_db = fMirrorsDB;
+    return true;
+}
+
+/**
+ * Finish a PENDING shadow fork cut on disk once the chainstate is at the
+ * target: make the chainstate durable, erase every block-index record above
+ * the cut height, then mark the cut APPLIED. pAbove lists the keys of exactly
+ * those records (see g_block_index_mirrors_db); without it the database is
+ * scanned for them. Each step is crash safe: a restart with the record still
+ * PENDING runs this again, scanning the database.
+ */
+static bool FinishShadowForkCutOnDisk(ShadowForkCutRecord& record, const std::vector<const uint256*>* pAbove)
+{
+    const int64_t nSyncStart = GetTimeMillis();
+    if (!pcoinsdbview->Sync()) {
+        return error("%s: failed to sync the chainstate before erasing inherited blocks", __func__);
+    }
+    ShadowForkTestCrashPoint("after-sync");
+    const int64_t nPurgeStart = GetTimeMillis();
+    size_t nErased = 0;
+    const size_t nBatch = static_cast<size_t>(std::max<int64_t>(1, GetArg("-shadowforkcutpurgebatch", 10000)));
+    const auto afterBatch = []() { ShadowForkTestCrashPoint("mid-purge"); };
+    const bool fErased = pAbove ? pblocktree->EraseBlockIndexEntries(*pAbove, nBatch, nErased, afterBatch)
+                                : pblocktree->PurgeBlockIndexAboveHeight(record.nHeight, nBatch, nErased, afterBatch);
+    if (!fErased) {
+        return error("%s: failed to erase inherited block index entries above height %d", __func__, record.nHeight);
+    }
+    ShadowForkTestCrashPoint("before-applied");
+    record.nState = ShadowForkCutRecord::APPLIED;
+    if (!pblocktree->WriteShadowForkCut(record)) {
+        return error("%s: failed to mark the shadow fork cut applied", __func__);
+    }
+    LogPrintf("%s: shadow fork cut to height %d applied; erased %u inherited block index entries above it (%s; sync %dms, erase %dms)\n",
+        __func__, record.nHeight, (unsigned int)nErased, pAbove ? "by key" : "database scan",
+        nPurgeStart - nSyncStart, GetTimeMillis() - nPurgeStart);
+    return true;
 }
 
 /**
@@ -4233,25 +4286,11 @@ bool PrepareShadowForkCutBeforeLoad(const CChainParams& chainparams, bool& fHave
     }
 
     if (record.nState == ShadowForkCutRecord::PENDING && pcoinsTip->GetBestBlock() == record.hashTarget) {
-        const int64_t nSyncStart = GetTimeMillis();
-        if (!pcoinsdbview->Sync()) {
-            return error("%s: failed to sync the chainstate before erasing inherited blocks", __func__);
+        // A cut interrupted after its chainstate reached the target.
+        if (!FinishShadowForkCutOnDisk(record, NULL)) {
+            return false;
         }
-        ShadowForkTestCrashPoint("after-sync");
-        const int64_t nPurgeStart = GetTimeMillis();
-        size_t nErased = 0;
-        const size_t nBatch = static_cast<size_t>(std::max<int64_t>(1, GetArg("-shadowforkcutpurgebatch", 10000)));
-        if (!pblocktree->PurgeBlockIndexAboveHeight(record.nHeight, nBatch, nErased,
-                []() { ShadowForkTestCrashPoint("mid-purge"); })) {
-            return error("%s: failed to erase inherited block index entries above height %d", __func__, record.nHeight);
-        }
-        ShadowForkTestCrashPoint("before-applied");
-        record.nState = ShadowForkCutRecord::APPLIED;
-        if (!pblocktree->WriteShadowForkCut(record)) {
-            return error("%s: failed to mark the shadow fork cut applied", __func__);
-        }
-        LogPrintf("%s: shadow fork cut to height %d applied; erased %u inherited block index entries above it (sync %dms, erase %dms)\n",
-            __func__, record.nHeight, (unsigned int)nErased, nPurgeStart - nSyncStart, GetTimeMillis() - nPurgeStart);
+        ShadowForkTestCrashPoint("after-applied");
     }
     return true;
 }
@@ -4489,6 +4528,7 @@ void UnloadBlockIndex()
     setDirtyBlockIndex.clear();
     gFailedBlocks.clear();
     setDirtyFileInfo.clear();
+    g_block_index_mirrors_db = false;
     versionbitscache.Clear();
     for (int b = 0; b < VERSIONBITS_NUM_BITS; b++) {
         warningcache[b].clear();
@@ -4519,6 +4559,433 @@ void ShadowForkTestCrashPoint(const char* name)
         fflush(stdout);
         std::_Exit(EXIT_FAILURE);
     }
+}
+
+namespace {
+/**
+ * What finishing a shadow fork cut in memory changes, all prepared before
+ * anything is changed (see PrepareShadowForkCutInMemory).
+ */
+struct ShadowForkCutInMemoryPlan
+{
+    //! Entries above the cut height, to be erased.
+    std::vector<CBlockIndex*> vErase;
+    //! Their keys (pointers into mapBlockIndex; valid until they are erased).
+    std::vector<const uint256*> vEraseKeys;
+    std::set<CBlockIndex*, CBlockIndexWorkComparator> setCandidates;
+    std::multimap<CBlockIndex*, CBlockIndex*> mapUnlinked;
+    CBlockIndex* pindexBestHeader = NULL;
+    CBlockIndex* pindexBestInvalid = NULL;
+};
+
+/** The loaders' pindexBestInvalid choice: most work, then lowest height, then address. */
+bool IsBetterInvalidBlockIndex(const CBlockIndex* pindex, const CBlockIndex* pcurrent)
+{
+    if (pcurrent == NULL || pindex->nChainWork > pcurrent->nChainWork)
+        return true;
+    if (pindex->nChainWork < pcurrent->nChainWork)
+        return false;
+    if (pindex->nHeight != pcurrent->nHeight)
+        return pindex->nHeight < pcurrent->nHeight;
+    return std::less<const CBlockIndex*>()(pindex, pcurrent);
+}
+
+/**
+ * Read-only pass for finishing a shadow fork cut to the active tip's height in
+ * memory: find the entries above the cut and rebuild, for the entries that
+ * stay, every structure a fresh load of the cut datadir derives from them
+ * (PostProcessLoadedBlockIndexEntry + FinishLoadBlockIndexDB). The per-entry
+ * fields that stay (nChainWork, nChainTx, nTimeMax, pskip, failed-child
+ * status) only depend on ancestors, which all stay, so they already match.
+ *
+ * Returns false, with a reason, when the result could differ from a reload or
+ * anything fails; nothing global has been changed then.
+ */
+bool PrepareShadowForkCutInMemory(const CChainParams& chainparams, ShadowForkCutInMemoryPlan& plan, std::string& strReason)
+{
+    AssertLockHeld(cs_main);
+    if (IsShadowForkTestFailpoint("cut-memory-decline")) {
+        strReason = "test failpoint cut-memory-decline";
+        return false;
+    }
+    if (!g_block_index_mirrors_db) {
+        strReason = "the block index was not loaded from a complete, canonical scan of blocks/index";
+        return false;
+    }
+    CBlockIndex* const tip = chainActive.Tip();
+    if (tip == NULL || pcoinsTip->GetBestBlock() != tip->GetBlockHash()) {
+        strReason = "the chainstate is not at the active tip";
+        return false;
+    }
+    if (!setDirtyBlockIndex.empty() || !setDirtyFileInfo.empty()) {
+        strReason = "block index changes are not flushed";
+        return false;
+    }
+    const int nCut = tip->nHeight;
+    const uint256 hashGenesis = chainparams.GetConsensus(0).hashGenesisBlock;
+    const bool fFastCandidates = IsShadowForkOptimizationEnabled(chainparams, "-shadowforkfastblockindexcandidates");
+
+    enum Reason { NONE = 0, BLANK, HEIGHT, TIE, FAILED };
+    struct Worker {
+        std::vector<CBlockIndex*> vErase;
+        std::vector<CBlockIndex*> vCandidates;
+        std::vector<std::pair<CBlockIndex*, CBlockIndex*> > vUnlinked;
+        CBlockIndex* pindexBestHeader = NULL;
+        CBlockIndex* pindexBestInvalid = NULL;
+        int nReason = NONE;
+    };
+    const size_t nBuckets = mapBlockIndex.bucket_count();
+    const int nThreads = (int)std::max<size_t>(1, std::min<size_t>(ShadowForkScanThreads(), nBuckets));
+    std::vector<Worker> workers;
+    try {
+        workers.resize(nThreads);
+    } catch (const std::exception&) {
+        strReason = "out of memory";
+        return false;
+    }
+    std::atomic<bool> fAbort(false);
+    const auto work = [&](int nWorker) {
+        Worker& w = workers[nWorker];
+        try {
+            const size_t nBegin = nBuckets * nWorker / nThreads;
+            const size_t nEnd = nBuckets * (nWorker + 1) / nThreads;
+            for (size_t b = nBegin; b < nEnd && !fAbort.load(std::memory_order_relaxed); ++b) {
+                for (BlockMap::const_local_iterator it = mapBlockIndex.cbegin(b); it != mapBlockIndex.cend(b); ++it) {
+                    CBlockIndex* pindex = it->second;
+                    if (pindex->nHeight > nCut) {
+                        w.vErase.push_back(pindex);
+                        continue;
+                    }
+                    if (pindex->pprev == NULL ? it->first != hashGenesis : pindex->pprev->nHeight != pindex->nHeight - 1) {
+                        // A blank entry for a missing parent, or heights that
+                        // don't link: a reload might not rebuild this shape.
+                        w.nReason = pindex->pprev == NULL ? BLANK : HEIGHT;
+                        fAbort = true;
+                        return;
+                    }
+                    if (pindex->IsValid(BLOCK_VALID_TREE) &&
+                        (w.pindexBestHeader == NULL || CBlockIndexWorkComparator()(w.pindexBestHeader, pindex)))
+                        w.pindexBestHeader = pindex;
+                    if ((pindex->nStatus & BLOCK_FAILED_MASK) && IsBetterInvalidBlockIndex(pindex, w.pindexBestInvalid))
+                        w.pindexBestInvalid = pindex;
+                    if (pindex->IsValid(BLOCK_VALID_TRANSACTIONS) && (pindex->nChainTx || pindex->pprev == NULL)) {
+                        if (!fFastCandidates) {
+                            if (!CBlockIndexWorkComparator()(pindex, tip))
+                                w.vCandidates.push_back(pindex);
+                        } else if (pindex != tip && pindex->nChainWork >= tip->nChainWork) {
+                            // A retained block as good as the tip; fast
+                            // candidates leave it out, which CheckBlockIndex
+                            // rejects. Keep the old reload path for it.
+                            w.nReason = TIE;
+                            fAbort = true;
+                            return;
+                        }
+                    }
+                    if (pindex->nTx > 0 && pindex->pprev && pindex->pprev->nChainTx == 0)
+                        w.vUnlinked.push_back(std::make_pair(pindex->pprev, pindex));
+                }
+            }
+        } catch (const std::exception& e) {
+            LogPrintf("%s: worker %d failed: %s\n", __func__, nWorker, e.what());
+            w.nReason = FAILED;
+            fAbort = true;
+        }
+    };
+    {
+        std::vector<std::thread> threads;
+        struct Joiner {
+            std::vector<std::thread>& threads;
+            ~Joiner() { for (std::thread& t : threads) if (t.joinable()) t.join(); }
+        } joiner{threads};
+        try {
+            threads.reserve(nThreads);
+            for (int i = 1; i < nThreads; ++i)
+                threads.emplace_back(work, i);
+        } catch (const std::exception& e) {
+            LogPrintf("%s: failed to start worker threads: %s\n", __func__, e.what());
+            workers[0].nReason = FAILED;
+            fAbort = true;
+        }
+        if (!fAbort)
+            work(0);
+    }
+    static const char* const reasons[] = {
+        "", "a block index entry has no parent but is not the genesis block",
+        "a block index entry's height does not follow its parent's",
+        "a retained block has at least the tip's work, which fast block candidates leave out",
+        "the scan failed",
+    };
+    for (const Worker& w : workers) {
+        if (w.nReason != NONE) {
+            strReason = reasons[w.nReason];
+            return false;
+        }
+    }
+    if (fAbort) {
+        strReason = reasons[FAILED];
+        return false;
+    }
+
+    try {
+        size_t nErase = 0;
+        for (const Worker& w : workers)
+            nErase += w.vErase.size();
+        plan.vErase.reserve(nErase);
+        plan.vEraseKeys.reserve(nErase);
+        for (Worker& w : workers) {
+            for (CBlockIndex* pindex : w.vErase) {
+                plan.vErase.push_back(pindex);
+                plan.vEraseKeys.push_back(pindex->phashBlock);
+            }
+            std::vector<CBlockIndex*>().swap(w.vErase);
+            if (w.pindexBestHeader && (plan.pindexBestHeader == NULL || CBlockIndexWorkComparator()(plan.pindexBestHeader, w.pindexBestHeader)))
+                plan.pindexBestHeader = w.pindexBestHeader;
+            if (w.pindexBestInvalid && IsBetterInvalidBlockIndex(w.pindexBestInvalid, plan.pindexBestInvalid))
+                plan.pindexBestInvalid = w.pindexBestInvalid;
+            plan.setCandidates.insert(w.vCandidates.begin(), w.vCandidates.end());
+            plan.mapUnlinked.insert(w.vUnlinked.begin(), w.vUnlinked.end());
+        }
+        if (fFastCandidates)
+            plan.setCandidates.insert(tip);
+    } catch (const std::exception&) {
+        strReason = "out of memory";
+        return false;
+    }
+    return true;
+}
+
+/**
+ * Apply a prepared in-memory cut finish. Must run right after
+ * PrepareShadowForkCutInMemory with cs_main held throughout, and after the
+ * records above the cut were erased from disk. Allocates nothing.
+ */
+void ApplyShadowForkCutInMemory(const CChainParams& chainparams, ShadowForkCutInMemoryPlan& plan)
+{
+    AssertLockHeld(cs_main);
+    const int nCut = chainActive.Height();
+    setBlockIndexCandidates.swap(plan.setCandidates);
+    mapBlocksUnlinked.swap(plan.mapUnlinked);
+    pindexBestHeader = plan.pindexBestHeader;
+    pindexBestInvalid = plan.pindexBestInvalid;
+    // Memoized per-entry state, including entries above the cut (UpdateTip
+    // and RewindBlockIndex fill them); a fresh load starts with none.
+    versionbitscache.Clear();
+    for (int b = 0; b < VERSIONBITS_NUM_BITS; b++) {
+        warningcache[b].clear();
+    }
+    gFailedBlocks.clear();
+    if (pindexBestForkTip && pindexBestForkTip->nHeight > nCut)
+        pindexBestForkTip = NULL;
+    if (pindexBestForkBase && pindexBestForkBase->nHeight > nCut)
+        pindexBestForkBase = NULL;
+    // Nothing points at an entry above the cut any more except other entries
+    // above it, so they can go.
+    for (CBlockIndex* pindex : plan.vErase) {
+        BlockMap::iterator it = mapBlockIndex.find(*pindex->phashBlock);
+        assert(it != mapBlockIndex.end() && it->second == pindex);
+        mapBlockIndex.erase(it);
+        // Snapshot-arena entries are freed with the arena.
+        if (!IsShadowForkArenaBlockIndex(pindex))
+            delete pindex;
+    }
+    plan.vEraseKeys.clear();
+    PruneBlockIndexCandidates();
+    CheckBlockIndex(chainparams.GetConsensus(nCut));
+}
+
+/** Canonical (address-free) view of the block index state, for -shadowforktestverifycut. */
+struct ShadowForkBlockIndexDigest
+{
+    std::map<uint256, std::string> entries;
+    std::vector<uint256> chain;
+    //! Candidates, minus entries that tie the tip (equal work and sequence id).
+    std::set<uint256> candidates;
+    std::multiset<std::pair<uint256, uint256> > unlinked;
+    uint256 bestHeader, bestInvalid;
+    arith_uint256 bestHeaderWork, bestInvalidWork;
+    std::vector<std::string> files;
+    std::string misc;
+    //! Rule violations found within this one state.
+    std::vector<std::string> errors;
+};
+
+uint256 HashOrNull(const CBlockIndex* pindex)
+{
+    return pindex ? pindex->GetBlockHash() : uint256();
+}
+
+ShadowForkBlockIndexDigest DigestShadowForkBlockIndex(const CChainParams& chainparams)
+{
+    AssertLockHeld(cs_main);
+    ShadowForkBlockIndexDigest d;
+    const CBlockIndex* tip = chainActive.Tip();
+    const bool fFastCandidates = IsShadowForkOptimizationEnabled(chainparams, "-shadowforkfastblockindexcandidates");
+    arith_uint256 maxTreeWork, maxInvalidWork;
+    bool fAnyTree = false, fAnyInvalid = false;
+    std::set<const CBlockIndex*> expectedCandidates;
+    for (const BlockMap::value_type& item : mapBlockIndex) {
+        const CBlockIndex* p = item.second;
+        if (item.first != p->GetBlockHash())
+            d.errors.push_back("map key differs from the entry's hash " + item.first.ToString());
+        d.entries[item.first] = strprintf("h=%d prev=%s skip=%s work=%s chaintx=%u timemax=%u status=%u tx=%u file=%d data=%u undo=%u ver=%d merkle=%s time=%u bits=%08x nonce=%u seq=%d",
+            p->nHeight, HashOrNull(p->pprev).ToString(), HashOrNull(p->pskip).ToString(), p->nChainWork.GetHex(), p->nChainTx, p->nTimeMax,
+            p->nStatus, p->nTx, p->nFile, p->nDataPos, p->nUndoPos, p->nVersion, p->hashMerkleRoot.ToString(), p->nTime, p->nBits, p->nNonce, p->nSequenceId);
+        if (p->IsValid(BLOCK_VALID_TREE) && (!fAnyTree || p->nChainWork > maxTreeWork)) {
+            maxTreeWork = p->nChainWork;
+            fAnyTree = true;
+        }
+        if ((p->nStatus & BLOCK_FAILED_MASK) && (!fAnyInvalid || p->nChainWork > maxInvalidWork)) {
+            maxInvalidWork = p->nChainWork;
+            fAnyInvalid = true;
+        }
+        if (tip && p->IsValid(BLOCK_VALID_TRANSACTIONS) && (p->nChainTx || p->pprev == NULL) &&
+            !CBlockIndexWorkComparator()(const_cast<CBlockIndex*>(p), const_cast<CBlockIndex*>(tip)))
+            expectedCandidates.insert(p);
+    }
+    for (int h = 0; h <= chainActive.Height(); ++h)
+        d.chain.push_back(chainActive[h]->GetBlockHash());
+    // Candidate set: exactly the loaders' rule under this state's own address order.
+    if (fFastCandidates) {
+        if (setBlockIndexCandidates.size() != 1 || *setBlockIndexCandidates.begin() != tip)
+            d.errors.push_back("fast block candidates are not exactly the tip");
+    } else if (std::set<const CBlockIndex*>(setBlockIndexCandidates.begin(), setBlockIndexCandidates.end()) != expectedCandidates) {
+        d.errors.push_back("block candidates differ from the load rule");
+    }
+    for (const CBlockIndex* p : setBlockIndexCandidates) {
+        if (p != tip && p->nChainWork == tip->nChainWork && p->nSequenceId == tip->nSequenceId)
+            continue;
+        d.candidates.insert(p->GetBlockHash());
+    }
+    for (const std::pair<CBlockIndex* const, CBlockIndex*>& item : mapBlocksUnlinked)
+        d.unlinked.insert(std::make_pair(item.first->GetBlockHash(), item.second->GetBlockHash()));
+    d.bestHeader = HashOrNull(pindexBestHeader);
+    d.bestInvalid = HashOrNull(pindexBestInvalid);
+    if (pindexBestHeader) {
+        d.bestHeaderWork = pindexBestHeader->nChainWork;
+        if (!pindexBestHeader->IsValid(BLOCK_VALID_TREE) || pindexBestHeader->nChainWork != maxTreeWork)
+            d.errors.push_back("best header is not a most-work valid header");
+    } else if (fAnyTree) {
+        d.errors.push_back("no best header");
+    }
+    if (pindexBestInvalid) {
+        d.bestInvalidWork = pindexBestInvalid->nChainWork;
+        if (!(pindexBestInvalid->nStatus & BLOCK_FAILED_MASK) || pindexBestInvalid->nChainWork != maxInvalidWork)
+            d.errors.push_back("best invalid is not a most-work failed entry");
+    } else if (fAnyInvalid) {
+        d.errors.push_back("no best invalid");
+    }
+    for (const CBlockFileInfo& info : vinfoBlockFile)
+        d.files.push_back(strprintf("blocks=%u size=%u undo=%u heights=%u..%u times=%u..%u", info.nBlocks, info.nSize,
+            info.nUndoSize, info.nHeightFirst, info.nHeightLast, info.nTimeFirst, info.nTimeLast));
+    std::string caches;
+    for (int b = 0; b < VERSIONBITS_NUM_BITS; b++)
+        caches += strprintf("%u,", (unsigned int)warningcache[b].size());
+    for (int i = 0; i < (int)Consensus::MAX_VERSION_BITS_DEPLOYMENTS; i++)
+        caches += strprintf("%u,", (unsigned int)versionbitscache.caches[i].size());
+    d.misc = strprintf("lastfile=%d seq=%d pruned=%d txindex=%d failed=%u dirty=%u dirtyfiles=%u forktip=%s forkbase=%s caches=%s",
+        nLastBlockFile, nBlockSequenceId, fHavePruned, fTxIndex, (unsigned int)gFailedBlocks.size(), (unsigned int)setDirtyBlockIndex.size(),
+        (unsigned int)setDirtyFileInfo.size(), HashOrNull(pindexBestForkTip).ToString(), HashOrNull(pindexBestForkBase).ToString(), caches);
+    return d;
+}
+
+/**
+ * -shadowforktestverifycut (tests only): compare the state left by the
+ * in-memory cut finish with a fresh load of the cut datadir in this process.
+ * The process continues with the reloaded state.
+ */
+bool VerifyShadowForkCutAgainstReload(const CChainParams& chainparams)
+{
+    AssertLockHeld(cs_main);
+    const ShadowForkBlockIndexDigest inMemory = DigestShadowForkBlockIndex(chainparams);
+    UnloadBlockIndex();
+    if (!LoadBlockIndex(chainparams)) {
+        return error("%s: reloading the block index failed", __func__);
+    }
+    const ShadowForkBlockIndexDigest reloaded = DigestShadowForkBlockIndex(chainparams);
+    std::vector<std::string> diffs;
+    for (const std::string& e : inMemory.errors)
+        diffs.push_back("in memory: " + e);
+    for (const std::string& e : reloaded.errors)
+        diffs.push_back("reloaded: " + e);
+    if (inMemory.entries != reloaded.entries) {
+        size_t nShown = 0;
+        for (const auto& item : inMemory.entries) {
+            auto it = reloaded.entries.find(item.first);
+            if ((it == reloaded.entries.end() || it->second != item.second) && nShown++ < 5)
+                diffs.push_back(strprintf("entry %s: in memory %s, reloaded %s", item.first.ToString(), item.second,
+                    it == reloaded.entries.end() ? "missing" : it->second));
+        }
+        for (const auto& item : reloaded.entries) {
+            if (!inMemory.entries.count(item.first) && nShown++ < 10)
+                diffs.push_back(strprintf("entry %s only after the reload: %s", item.first.ToString(), item.second));
+        }
+        diffs.push_back(strprintf("block index entries differ (%u in memory, %u reloaded)",
+            (unsigned int)inMemory.entries.size(), (unsigned int)reloaded.entries.size()));
+    }
+    if (inMemory.chain != reloaded.chain)
+        diffs.push_back("active chains differ");
+    if (inMemory.candidates != reloaded.candidates)
+        diffs.push_back(strprintf("block candidates differ (%u in memory, %u reloaded)",
+            (unsigned int)inMemory.candidates.size(), (unsigned int)reloaded.candidates.size()));
+    if (inMemory.unlinked != reloaded.unlinked)
+        diffs.push_back("unlinked blocks differ");
+    if (inMemory.bestHeaderWork != reloaded.bestHeaderWork || inMemory.bestHeader.IsNull() != reloaded.bestHeader.IsNull())
+        diffs.push_back("best headers differ: " + inMemory.bestHeader.ToString() + " in memory, " + reloaded.bestHeader.ToString() + " reloaded");
+    if (inMemory.bestInvalidWork != reloaded.bestInvalidWork || inMemory.bestInvalid.IsNull() != reloaded.bestInvalid.IsNull())
+        diffs.push_back("best invalid blocks differ: " + inMemory.bestInvalid.ToString() + " in memory, " + reloaded.bestInvalid.ToString() + " reloaded");
+    if (inMemory.files != reloaded.files)
+        diffs.push_back("block file info differs");
+    if (inMemory.misc != reloaded.misc)
+        diffs.push_back("in memory " + inMemory.misc + "; reloaded " + reloaded.misc);
+    for (const std::string& diff : diffs)
+        LogPrintf("%s: %s\n", __func__, diff);
+    if (!diffs.empty()) {
+        return error("%s: the in-memory cut does not match a fresh load", __func__);
+    }
+    LogPrintf("%s: in-memory cut matches a fresh load (%u entries, best header %s%s, best invalid %s%s)\n", __func__,
+        (unsigned int)reloaded.entries.size(),
+        reloaded.bestHeader.ToString(), inMemory.bestHeader == reloaded.bestHeader ? "" : " (equal-work tie)",
+        reloaded.bestInvalid.ToString(), inMemory.bestInvalid == reloaded.bestInvalid ? "" : " (equal-work tie)");
+    return true;
+}
+} // namespace
+
+/**
+ * Finish a cut whose chainstate is flushed at the target: erase the inherited
+ * records above it from disk, mark it APPLIED, and erase the entries from
+ * memory too. When the in-memory finish can't be shown to match a reload,
+ * the records are found by a database scan and fReloadIndex asks the caller
+ * to unload and reload the block index instead.
+ */
+static bool FinishShadowForkStartupCut(const CChainParams& chainparams, ShadowForkCutRecord& record, bool& fReloadIndex)
+{
+    AssertLockHeld(cs_main);
+    const int64_t nStart = GetTimeMillis();
+    ShadowForkCutInMemoryPlan plan;
+    std::string strReason;
+    const bool fInMemory = PrepareShadowForkCutInMemory(chainparams, plan, strReason);
+    const int64_t nPrepared = GetTimeMillis();
+    if (!fInMemory) {
+        LogPrintf("%s: finishing the cut by reloading the block index: %s\n", __func__, strReason);
+    }
+    if (!FinishShadowForkCutOnDisk(record, fInMemory ? &plan.vEraseKeys : NULL)) {
+        return false;
+    }
+    ShadowForkTestCrashPoint("after-applied");
+    if (!fInMemory) {
+        fReloadIndex = true;
+        return true;
+    }
+    const int64_t nApplyStart = GetTimeMillis();
+    const size_t nErased = plan.vErase.size();
+    ApplyShadowForkCutInMemory(chainparams, plan);
+    LogPrintf("%s: finished the cut in memory: erased %u entries above height %d, %u remain (scan %dms, apply %dms, total %dms)\n",
+        __func__, (unsigned int)nErased, record.nHeight, (unsigned int)mapBlockIndex.size(),
+        nPrepared - nStart, GetTimeMillis() - nApplyStart, GetTimeMillis() - nStart);
+    if (GetBoolArg("-shadowforktestverifycut", false)) {
+        return VerifyShadowForkCutAgainstReload(chainparams);
+    }
+    return true;
 }
 
 bool ApplyShadowForkStartupCut(const CChainParams& chainparams, bool& fReloadIndex)
@@ -4627,10 +5094,7 @@ bool ApplyShadowForkStartupCut(const CChainParams& chainparams, bool& fReloadInd
     }
     LogPrintf("%s: flushed the cut chainstate in %dms\n", __func__, GetTimeMillis() - nFlushStart);
     ShadowForkTestCrashPoint("after-flush");
-    // Reloading the block index syncs the chainstate, erases the inherited
-    // entries above the cut and marks the cut applied (LoadBlockIndexDB).
-    fReloadIndex = true;
-    return true;
+    return FinishShadowForkStartupCut(chainparams, record, fReloadIndex);
 }
 
 bool ShadowForkTrustedCutApplied()

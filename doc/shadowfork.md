@@ -133,6 +133,17 @@ those blocks. The cut is recorded in the block database:
   `getrawtransaction` still returns them with the erased `blockhash`, but
   without confirmations.
 
+The first start finishes the cut in place: once the chainstate is at `n` and
+flushed, it erases the inherited block-index records above `n` (by key, since
+the loaded index mirrors `blocks/index`), marks the cut applied, then drops
+the same entries from memory and rebuilds what a fresh load derives from the
+rest (block candidates, unlinked blocks, best header, best invalid block,
+caches). The block index is loaded once. If the loaded index can't be shown to
+match a fresh load of the cut datadir (for example a damaged `blocks/index`,
+or, with fast block candidates, a retained branch with at least the cut
+block's work), the records are found by scanning `blocks/index` and the index
+is reloaded instead, as before; debug.log says why.
+
 `-shadowforktruststartupcut` (default off) is a faster cut for prepared test
 volumes. It moves the chainstate's best block to `n` without disconnecting
 anything, so the UTXO set keeps the source chain's state above `n`. Such a
@@ -186,9 +197,9 @@ the normal load, with a "not using the block-index snapshot" line in
 debug.log explaining why. Rebuild the snapshot when the source has moved on
 a lot; until then startup is a little slower.
 
-A startup cut uses the snapshot for both of its loads (before and after the
-cut). Erasing the inherited entries above the cut also scans `blocks/index` in
-parallel.
+A startup cut loads the block index once, with the snapshot when it can (see
+"Startup cut"). If it has to fall back to reloading the index, both loads use
+the snapshot.
 
 Memory: loading with the snapshot needs about as much memory as the normal
 load (about 8 GB for testnet).
@@ -196,7 +207,8 @@ load (about 8 GB for testnet).
 ## Tests
 
 With `--enable-shadowfork`, `qa/pull-tester/rpc-tests.py` runs `shadowfork.py`,
-`shadowfork_cut.py` (also with `--usesnapshot`) and `shadowfork_snapshot.py`.
+`shadowfork_cut.py` and `shadowfork_cut_memory.py` (both also with
+`--usesnapshot`) and `shadowfork_snapshot.py`.
 It also offers the extended `shadowfork_integration.py`, whose source-chain
 subtests need `TESTNET_RPC_URL`. Default builds run `shadowfork_disabled.py`,
 which checks that shadow mode is rejected.

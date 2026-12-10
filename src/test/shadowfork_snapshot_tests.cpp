@@ -12,6 +12,7 @@
 
 #include <atomic>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <set>
 
@@ -108,6 +109,53 @@ struct TestEntries {
         BOOST_REQUIRE(db.WriteBatchSync(std::vector<std::pair<int, const CBlockFileInfo*> >(), 0, blockinfo));
     }
 };
+
+/** A chain of entries keyed by their real header hashes. */
+struct HeaderEntries {
+    std::vector<uint256> hashes;
+    std::vector<CBlockIndex> entries;
+
+    explicit HeaderEntries(size_t n) : hashes(n), entries(n)
+    {
+        for (size_t i = 0; i < n; ++i) {
+            CBlockIndex& index = entries[i];
+            index.nHeight = (int)i;
+            index.nTime = 1000 + i;
+            index.nBits = 0x207fffff;
+            index.nNonce = (uint32_t)i;
+            index.pprev = i > 0 ? &entries[i - 1] : NULL;
+            hashes[i] = CDiskBlockIndex(&index).GetBlockHash();
+            index.phashBlock = &hashes[i];
+        }
+    }
+
+    void Write(CBlockTreeDB& db)
+    {
+        std::vector<const CBlockIndex*> blockinfo;
+        for (const CBlockIndex& index : entries)
+            blockinfo.push_back(&index);
+        BOOST_REQUIRE(db.WriteBatchSync(std::vector<std::pair<int, const CBlockFileInfo*> >(), 0, blockinfo));
+    }
+};
+
+/** LoadBlockIndexGuts into a local map; returns its pfMirrorsDB result. */
+bool LoadGutsMirrors(CBlockTreeDB& db, size_t* pnEntries = NULL)
+{
+    std::map<uint256, std::unique_ptr<CBlockIndex> > index;
+    const auto insert = [&](const uint256& hash) -> CBlockIndex* {
+        if (hash.IsNull())
+            return NULL;
+        std::unique_ptr<CBlockIndex>& entry = index[hash];
+        if (!entry)
+            entry.reset(new CBlockIndex());
+        return entry.get();
+    };
+    bool fMirrorsDB = false;
+    BOOST_CHECK(db.LoadBlockIndexGuts(insert, &fMirrorsDB));
+    if (pnEntries)
+        *pnEntries = index.size();
+    return fMirrorsDB;
+}
 
 } // namespace
 
@@ -282,6 +330,71 @@ BOOST_AUTO_TEST_CASE(skip_height_matches_build_skip)
     }
 }
 
+BOOST_AUTO_TEST_CASE(load_guts_reports_whether_the_map_mirrors_the_db)
+{
+    {
+        // Clean: one entry per record, keyed like the record.
+        CBlockTreeDB db(1 << 20, true);
+        HeaderEntries entries(40);
+        entries.Write(db);
+        BOOST_REQUIRE(db.WriteFlag("txindex", true));
+        size_t nEntries = 0;
+        BOOST_CHECK(LoadGutsMirrors(db, &nEntries));
+        BOOST_CHECK_EQUAL(nEntries, 40U);
+    }
+    {
+        // A record stored under a key that isn't its header hash.
+        CBlockTreeDB db(1 << 20, true);
+        HeaderEntries entries(40);
+        entries.Write(db);
+        BOOST_REQUIRE(db.Write(std::make_pair('b', HashWithFirstByte(0x10, 1)), CDiskBlockIndex(&entries.entries[5])));
+        BOOST_CHECK(!LoadGutsMirrors(db));
+    }
+    for (int nCase = 0; nCase < 2; ++nCase) {
+        // A 'b' key with trailing bytes (parses, upstream loads it) or too
+        // short (upstream stops the load there).
+        CBlockTreeDB db(1 << 20, true);
+        HeaderEntries entries(40);
+        entries.Write(db);
+        CDiskBlockIndex disk(&entries.entries[10]);
+        if (nCase == 0) {
+            BOOST_REQUIRE(db.Write(std::make_pair(std::make_pair('b', entries.hashes[10]), (unsigned char)1), disk));
+        } else {
+            BOOST_REQUIRE(db.Write(std::make_pair('b', (unsigned char)0x30), disk));
+        }
+        BOOST_CHECK(!LoadGutsMirrors(db));
+    }
+}
+
+BOOST_AUTO_TEST_CASE(erase_block_index_entries_by_key)
+{
+    CBlockTreeDB db(1 << 20, true);
+    HeaderEntries entries(100);
+    entries.Write(db);
+    std::vector<const uint256*> vErase;
+    for (size_t i = 60; i < entries.hashes.size(); ++i)
+        vErase.push_back(&entries.hashes[i]);
+    int nBatches = 0;
+    size_t nErased = 0;
+    BOOST_CHECK(db.EraseBlockIndexEntries(vErase, 7, nErased, [&]() { ++nBatches; }));
+    BOOST_CHECK_EQUAL(nErased, 40U);
+    BOOST_CHECK_EQUAL(nBatches, 6);
+    for (size_t i = 0; i < entries.hashes.size(); ++i) {
+        CDiskBlockIndex disk;
+        BOOST_CHECK_EQUAL(db.ReadBlockIndex(entries.hashes[i], disk), i < 60);
+    }
+    // Idempotent, and an empty list writes nothing.
+    BOOST_CHECK(db.EraseBlockIndexEntries(vErase, 0, nErased, []() {}));
+    BOOST_CHECK_EQUAL(nErased, 40U);
+    nBatches = 0;
+    BOOST_CHECK(db.EraseBlockIndexEntries(std::vector<const uint256*>(), 7, nErased, [&]() { ++nBatches; }));
+    BOOST_CHECK_EQUAL(nErased, 0U);
+    BOOST_CHECK_EQUAL(nBatches, 0);
+    size_t nEntries = 0;
+    BOOST_CHECK(LoadGutsMirrors(db, &nEntries));
+    BOOST_CHECK_EQUAL(nEntries, 60U);
+}
+
 BOOST_AUTO_TEST_CASE(parallel_scan_visits_every_record_once)
 {
     CBlockTreeDB db(1 << 20, true);
@@ -410,9 +523,7 @@ BOOST_AUTO_TEST_CASE(corrupt_table_fails_scan_and_purge)
 {
     const fs::path dir = GetDataDir() / "blocks" / "index";
     const unsigned int nRecords = 5000;
-    TestEntries entries;
-    for (unsigned int i = 0; i < nRecords; ++i)
-        entries.Add(HashWithFirstByte((unsigned char)(i * 256 / nRecords), i));
+    HeaderEntries entries(nRecords);
     {
         CBlockTreeDB db(1 << 20, false, true);
         entries.Write(db);
@@ -443,6 +554,9 @@ BOOST_AUTO_TEST_CASE(corrupt_table_fails_scan_and_purge)
     }));
     BOOST_CHECK(!visited.empty());
     BOOST_CHECK(visited.size() < nRecords);
+    // The upstream loader skips the same block without failing; it must not
+    // report that the map mirrors the database.
+    BOOST_CHECK(!LoadGutsMirrors(db));
     BOOST_CHECK(visited.back() == *std::max_element(entries.hashes.begin(), entries.hashes.end()));
 
     for (int nThreads : {3, 8})

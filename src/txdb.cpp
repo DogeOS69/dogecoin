@@ -383,21 +383,49 @@ bool CBlockTreeDB::PurgeBlockIndexAboveHeight(int nHeight, size_t nBatchSize, si
     return true;
 }
 
-bool CBlockTreeDB::LoadBlockIndexGuts(std::function<CBlockIndex*(const uint256&)> insertBlockIndex)
+bool CBlockTreeDB::EraseBlockIndexEntries(const std::vector<const uint256*>& vHashes, size_t nBatchSize, size_t& nErased, std::function<void()> afterBatch)
+{
+    nErased = 0;
+    if (nBatchSize == 0)
+        nBatchSize = 1;
+    for (size_t nStart = 0; nStart < vHashes.size(); nStart += nBatchSize) {
+        const size_t nEnd = std::min(vHashes.size(), nStart + nBatchSize);
+        CDBBatch batch(*this);
+        for (size_t i = nStart; i < nEnd; ++i)
+            batch.Erase(std::make_pair(DB_BLOCK_INDEX, *vHashes[i]));
+        if (!WriteBatch(batch, true))
+            return error("%s: failed to erase block index records", __func__);
+        nErased += nEnd - nStart;
+        afterBatch();
+    }
+    return true;
+}
+
+bool CBlockTreeDB::LoadBlockIndexGuts(std::function<CBlockIndex*(const uint256&)> insertBlockIndex, bool* pfMirrorsDB)
 {
     std::unique_ptr<CDBIterator> pcursor(NewIterator());
+    bool fMirrorsDB = true;
 
     pcursor->Seek(std::make_pair(DB_BLOCK_INDEX, uint256()));
 
     // Load mapBlockIndex
     while (pcursor->Valid()) {
         boost::this_thread::interruption_point();
+        // Shadow fork: note anything that keeps mapBlockIndex from mirroring
+        // the 'b' records (see pfMirrorsDB); the load itself is upstream's.
+        const leveldb::Slice rawKey = pcursor->GetKeySlice();
+        const bool fIndexKey = rawKey.size() > 0 && rawKey[0] == DB_BLOCK_INDEX;
+        if (fIndexKey && rawKey.size() != 1 + 32)
+            fMirrorsDB = false;
         std::pair<char, uint256> key;
         if (pcursor->GetKey(key) && key.first == DB_BLOCK_INDEX) {
             CDiskBlockIndex diskindex;
             if (pcursor->GetValue(diskindex)) {
+                const uint256 hash = diskindex.GetBlockHash();
+                if (hash != key.second)
+                    fMirrorsDB = false;
                 // Construct block index object
-                CBlockIndex* pindexNew = insertBlockIndex(diskindex.GetBlockHash());
+                CBlockIndex* pindexNew = insertBlockIndex(hash);
                 pindexNew->pprev          = insertBlockIndex(diskindex.hashPrev);
                 pindexNew->nHeight        = diskindex.nHeight;
                 pindexNew->nFile          = diskindex.nFile;
@@ -421,9 +449,16 @@ bool CBlockTreeDB::LoadBlockIndexGuts(std::function<CBlockIndex*(const uint256&)
                 return error("LoadBlockIndex() : failed to read value");
             }
         } else {
+            // A 'b' key that doesn't parse ends the upstream load early.
+            if (fIndexKey)
+                fMirrorsDB = false;
             break;
         }
     }
+    if (!pcursor->StatusOk())
+        fMirrorsDB = false;
+    if (pfMirrorsDB)
+        *pfMirrorsDB = fMirrorsDB;
 
     return true;
 }

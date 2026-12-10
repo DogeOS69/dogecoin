@@ -213,6 +213,8 @@ if ENABLE_SHADOWFORK:
     testScripts.append('shadowfork.py')
     testScripts.append('shadowfork_cut.py')
     testScripts.append('shadowfork_cut.py --usesnapshot')
+    testScripts.append('shadowfork_cut_memory.py')
+    testScripts.append('shadowfork_cut_memory.py --usesnapshot')
     testScripts.append('shadowfork_snapshot.py')
 else:
     testScripts.append('shadowfork_disabled.py')
