@@ -866,6 +866,9 @@ UniValue rescan(const JSONRPCRequest& request)
             + HelpExampleRpc("rescan", "122345")
         );
 
+    // chainActive and mapWallet are read below; ScanForWalletTransactions
+    // takes the same locks itself.
+    LOCK2(cs_main, pwalletMain->cs_wallet);
 
     CBlockIndex* pblockindex = chainActive.Genesis();
     int64_t nHeight = 0;

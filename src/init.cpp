@@ -484,9 +484,9 @@ std::string HelpMessage(HelpMessageMode mode)
         strUsage += HelpMessageOpt("-shadowforkinstantmining", _("In shadow fork mode, skip local proof-of-work search and proof-of-work verification for locally submitted or disk-verified blocks (default: 1)"));
         strUsage += HelpMessageOpt("-shadowforksuppressibdlogs", _("In shadow fork mode, suppress per-block UpdateTip logs during initial block download (default: 1)"));
         strUsage += HelpMessageOpt("-shadowforkskipversionbitswarnings", _("In shadow fork mode, skip UpdateTip versionbits and unexpected-version warning scans on the inherited block index (default: 1)"));
-        strUsage += HelpMessageOpt("-shadowforkusesnapshot", _("Experimental: load the block index lazily from the global shadow fork snapshot when available; not used for instances with -shadowforkheight. Known issues; see doc/shadowfork.md (default: 0)"));
-        strUsage += HelpMessageOpt("-shadowforksnapshotroot=<dir>", _("Root directory for shared shadow fork snapshots; defaults to the nearest ancestor shadow-snapshots directory or <datadir>/shadow-snapshots"));
-        strUsage += HelpMessageOpt("-shadowforksnapshotwindow=<n>", _("Eagerly load the newest <n> active-chain block-index entries from the snapshot at startup, lazily loading older active-chain entries on demand (default: 8192)"));
+        strUsage += HelpMessageOpt("-shadowforkusesnapshot", strprintf(_("In shadow fork mode, use the block-index snapshot (built with -buildshadowforksnapshot) to load the block index faster, with or without -shadowforkheight. All block-index data still comes from this datadir; a missing, stale or foreign snapshot only slows startup down (default: %u)"), DEFAULT_SHADOWFORK_USE_SNAPSHOT));
+        strUsage += HelpMessageOpt("-shadowforksnapshotroot=<dir>", _("Root directory for shadow fork snapshots (<dir>/<chain>/blockindex.dat); defaults to the first existing shadow-snapshots directory in the datadir or its parent, else <datadir>/shadow-snapshots"));
+        strUsage += HelpMessageOpt("-shadowforkscanthreads=<n>", _("Threads for shadow fork block-index scans (snapshot load, startup cut) (default: number of cores, at most 8)"));
         strUsage += HelpMessageOpt("-shadowforkstartupcut", _("In shadow fork mode, cut the active chain to -shadowforkheight during startup instead of requiring external invalidateblock rollback (default: 1)"));
         strUsage += HelpMessageOpt("-shadowforktruststartupcut", _("In shadow fork mode, trust the prepared-volume UTXO snapshot when cutting to -shadowforkheight, without undo-replaying inherited source blocks. Intended only for isolated test runtimes that spend post-fork outputs; do not enable on nodes connected to real networks because chainstate will not match consensus history (default: 0)"));
         strUsage += HelpMessageOpt("-shadowforkskipwalletrescan", _("In shadow fork mode, trust the startup-cut tip and skip stale inherited wallet rescans (default: 1)"));
@@ -1678,7 +1678,9 @@ bool AppInitMain(boost::thread_group& threadGroup, CScheduler& scheduler)
                         break;
                     }
                     if (fReloadIndex) {
+                        const int64_t nUnloadStart = GetTimeMillis();
                         UnloadBlockIndex();
+                        LogPrintf("Shadow fork cut: unloaded the block index in %dms\n", GetTimeMillis() - nUnloadStart);
                         if (!LoadBlockIndex(chainparams)) {
                             strLoadError = _("Error loading block database");
                             break;

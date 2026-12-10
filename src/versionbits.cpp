@@ -32,8 +32,7 @@ bool GetShadowForkVersionBitsOverride(const Consensus::Params& params, Consensus
     // Neither CSV nor segwit ever activated on Dogecoin mainnet or testnet,
     // so a shadow fork reports both as failed for every source chain
     // (including regtest, where a shadow fork should behave like the
-    // networks it stands in for). Answering without walking the inherited
-    // chain also avoids hydrating lazy shadow fork indexes.
+    // networks it stands in for).
     *state = THRESHOLD_FAILED;
 
     if (since_height != nullptr) {

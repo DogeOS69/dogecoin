@@ -140,6 +140,9 @@ private:
 };
 
 /** Access to the block database (blocks/index/) */
+/** Worker threads for shadow fork block-index scans (-shadowforkscanthreads, default min(8, cores)). */
+int ShadowForkScanThreads();
+
 class CBlockTreeDB : public CDBWrapper
 {
 public:
@@ -172,6 +175,17 @@ public:
      * most nBatchSize; afterBatch runs after each batch. Idempotent.
      */
     bool PurgeBlockIndexAboveHeight(int nHeight, size_t nBatchSize, size_t& nErased, std::function<void()> afterBatch);
+    /**
+     * Visit every block-index record using up to nThreads iterators over
+     * disjoint key ranges in parallel. visitor(worker, hash, diskindex) runs on
+     * worker threads (worker in [0, nThreads)); returning false stops every
+     * worker. If concurrent is set, it runs on the calling thread while the
+     * workers scan. All workers have finished when this returns. Returns false
+     * if a record or its key is malformed, the iterator reports an error, a
+     * visitor returned false, or concurrent threw a std::exception.
+     */
+    bool ForEachBlockIndexParallel(int nThreads, const std::function<bool(int, const uint256&, const CDiskBlockIndex&)>& visitor,
+                                   const std::function<void()>& concurrent = std::function<void()>());
 };
 
 #endif // BITCOIN_TXDB_H

@@ -13,6 +13,9 @@ branch), restarts keep blocks mined after the cut, mismatched restarts are
 refused, source blocks can be stepped in with submitblock, crashes at every
 step of the cut recover, the trusted cut passes VerifyDB on restart, and
 txindex entries for erased blocks.
+
+With --usesnapshot every instance loads its block index through a
+block-index snapshot of the source chain (-shadowforkusesnapshot).
 """
 
 import logging
@@ -45,6 +48,10 @@ class ShadowForkCutTest(BitcoinTestFramework):
         self.setup_clean_chain = True
         self.num_nodes = 1
         self.log = logging.getLogger("ShadowForkCutTest")
+
+    def add_options(self, parser):
+        parser.add_option("--usesnapshot", dest="usesnapshot", default=False, action="store_true",
+                          help="Load every instance's block index with the block-index snapshot")
 
     def setup_network(self, split=False):
         self.nodes = [start_node(0, self.options.tmpdir, ["-txindex=1"])]
@@ -80,6 +87,13 @@ class ShadowForkCutTest(BitcoinTestFramework):
         stop_node(node, 0)
         self.nodes = []  # the source stays stopped; instances are managed here
         self.source_dir = os.path.join(self.options.tmpdir, "node0", "regtest")
+        self.snapshot_root = os.path.join(self.options.tmpdir, "snaps")
+        if self.options.usesnapshot:
+            binary = os.getenv("DOGECOIND", os.path.join(self.options.srcdir, "dogecoind"))
+            subprocess.run([binary, "-datadir=" + os.path.join(self.options.tmpdir, "node0"), "-regtest",
+                            "-buildshadowforksnapshot", "-shadowforksnapshotroot=" + self.snapshot_root,
+                            "-server=0", "-listen=0", "-txindex=1"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=120)
 
     def make_instance(self, name):
         """Create a shadow fork datadir seeded from the stopped source node."""
@@ -91,6 +105,8 @@ class ShadowForkCutTest(BitcoinTestFramework):
         user, password = rpc_auth_pair(INSTANCE)
         with open(os.path.join(datadir, "dogecoin.conf"), "w", encoding="utf8") as f:
             f.write("shadowfork=1\nshadowforkchain=regtest\ntxindex=1\n")
+            if self.options.usesnapshot:
+                f.write("shadowforkusesnapshot=1\nshadowforksnapshotroot=%s\n" % self.snapshot_root)
             f.write("rpcuser=%s\nrpcpassword=%s\n" % (user, password))
             f.write("port=%d\nrpcport=%d\nlistenonion=0\n" % (p2p_port(INSTANCE), rpc_port(INSTANCE)))
         return base
@@ -146,7 +162,7 @@ class ShadowForkCutTest(BitcoinTestFramework):
 
     def test_ordinary_cut_and_restart(self):
         base = self.make_instance("ordinary")
-        node = self.start(base, ["-shadowforkheight=%d" % CUT_HEIGHT, "-shadowforkusesnapshot=1"])
+        node = self.start(base, ["-shadowforkheight=%d" % CUT_HEIGHT])
         self.assert_cut_state(node)
         assert_equal(node.verifychain(4, 6), True)
         mined = node.generatetoaddress(5, node.getnewaddress())
@@ -169,7 +185,13 @@ class ShadowForkCutTest(BitcoinTestFramework):
                             "cut without -shadowforktruststartupcut")
 
         with open(os.path.join(base, "node%d" % INSTANCE, "shadowfork", "debug.log"), encoding="utf8") as f:
-            assert "not using the shadow fork block-index snapshot" in f.read()
+            log = f.read()
+        if self.options.usesnapshot:
+            # Cut start (load, reload after the cut) and both restarts.
+            assert log.count("LoadBlockIndexDBWithSnapshot: loaded") >= 4
+            assert "not using the block-index snapshot" not in log
+        else:
+            assert "LoadBlockIndexDBWithSnapshot" not in log
 
     def test_step_source_blocks(self):
         base = self.make_instance("step")

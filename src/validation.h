@@ -272,6 +272,10 @@ bool LoadExternalBlockFile(const CChainParams& chainparams, FILE* fileIn, CDiskB
 bool InitBlockIndex(const CChainParams& chainparams);
 /** Load the block tree and coins database from disk */
 bool LoadBlockIndex(const CChainParams& chainparams);
+/** Same as GetSkipHeight() in chain.cpp: the height CBlockIndex::BuildSkip() links to. */
+int ShadowForkSkipHeight(int height);
+/** Default for -shadowforkusesnapshot. */
+static const bool DEFAULT_SHADOWFORK_USE_SNAPSHOT = false;
 /** Build or refresh the global shadowfork block-index snapshot from the current source datadir. */
 bool BuildShadowForkBlockIndexSnapshot(const CChainParams& chainparams);
 /**
@@ -348,12 +352,8 @@ void UnlinkPrunedFiles(const std::set<int>& setFilesToPrune);
 
 /** Create a new block index entry for a given block hash */
 CBlockIndex * InsertBlockIndex(uint256 hash);
-/** Return a block index entry only if it is already materialized in memory. */
-CBlockIndex* FindLoadedBlockIndex(const uint256& hash);
-/** Return a loaded block index entry, lazily materializing active-chain entries in shadowfork mode when needed. */
+/** Return the block index entry for a hash, or NULL. Requires cs_main. */
 CBlockIndex* LookupBlockIndex(const uint256& hash);
-/** True when a height is below the intentionally loaded shadowfork startup-cut active-chain window. */
-bool IsBelowShadowForkStartupCutWindow(int height);
 /** Flush all state, indexes and buffers to disk. */
 void FlushStateToDisk();
 /** Prune block files and flush state to disk. */

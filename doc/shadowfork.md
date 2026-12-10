@@ -42,7 +42,7 @@ startup. It also doesn't compile the sentinel-signature checker. On non-shadow
 chains a `--enable-shadowfork` binary behaves like upstream.
 
 `dogecoind -version` prints `Shadow fork capabilities: shadowfork-flags-v2
-shadowfork-cut-v1` on binaries built with the flag. In shadow mode,
+shadowfork-cut-v1 shadowfork-snapshot-v3` on binaries built with the flag. In shadow mode,
 `getnetworkinfo` also reports `shadowfork_capabilities`. The tokens are
 space-separated:
 
@@ -50,6 +50,10 @@ space-separated:
   `-shadowforkheight`.
 - `shadowfork-cut-v1`: the startup cut is recorded in the block index and
   kept across restarts (see "Startup cut" below).
+- `shadowfork-snapshot-v3`: `-buildshadowforksnapshot` writes, and
+  `-shadowforkusesnapshot` reads, block-index snapshot format 3 (see
+  "Block-index snapshots" below). Older snapshot files are ignored; rebuild
+  them.
 
 Tools that write shadow fork configs should require the tokens they rely on
 before starting a binary on an instance datadir.
@@ -154,18 +158,45 @@ See `dogecoind -help-debug`. They include:
   since the last flush can be lost in a crash.
 - Logging toggles.
 
-**Experimental:** block-index snapshots (`-buildshadowforksnapshot`,
-`-shadowforkusesnapshot`, `-shadowforksnapshotroot`,
-`-shadowforksnapshotwindow`) load the block index lazily for faster startup on
-large copies. They are off by default and are never used for an instance with
-a startup cut. The lazy index has known correctness issues (missing parent
-links at chunk boundaries, unchecked lookups in some RPCs), so don't rely on
-it.
+### Block-index snapshots
+
+Loading the block index of a large copy (30 million entries on testnet) takes
+over a minute. A block-index snapshot cuts that to a few seconds:
+
+1. On the source node's datadir (stopped, unpruned), run
+   `dogecoind -buildshadowforksnapshot` (add `-testnet` etc. as usual). It
+   loads the chain, writes `<root>/<chain>/blockindex.dat` and exits. The file
+   holds the active chain's block hashes, 32 bytes per block.
+2. Start shadow fork instances with `-shadowforkusesnapshot=1` (off by
+   default), with or without `-shadowforkheight`.
+
+`<root>` is `-shadowforksnapshotroot`, else the first existing
+`shadow-snapshots` directory in the datadir or its parent, else
+`<datadir>/shadow-snapshots`.
+
+The snapshot is only a hint about which hash sits at each height. The instance
+still reads every record of its own `blocks/index` (on
+`-shadowforkscanthreads` threads, default up to 8), checks each header's hash
+and parent link, and takes every block-index field from there. Entries that
+are not on the snapshot chain (side branches, blocks mined by the instance,
+blocks the source added after the snapshot) load the usual way. So a stale,
+newer or foreign snapshot gives the same block index as a load without one,
+and a missing, damaged, old-format or very different snapshot falls back to
+the normal load, with a "not using the block-index snapshot" line in
+debug.log explaining why. Rebuild the snapshot when the source has moved on
+a lot; until then startup is a little slower.
+
+A startup cut uses the snapshot for both of its loads (before and after the
+cut). Erasing the inherited entries above the cut also scans `blocks/index` in
+parallel.
+
+Memory: loading with the snapshot needs about as much memory as the normal
+load (about 8 GB for testnet).
 
 ## Tests
 
-With `--enable-shadowfork`, `qa/pull-tester/rpc-tests.py` runs `shadowfork.py`
-and `shadowfork_cut.py`.
+With `--enable-shadowfork`, `qa/pull-tester/rpc-tests.py` runs `shadowfork.py`,
+`shadowfork_cut.py` (also with `--usesnapshot`) and `shadowfork_snapshot.py`.
 It also offers the extended `shadowfork_integration.py`, whose source-chain
 subtests need `TESTNET_RPC_URL`. Default builds run `shadowfork_disabled.py`,
 which checks that shadow mode is rejected.

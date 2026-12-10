@@ -514,7 +514,7 @@ public:
 
         // Dev-friendly flags. Keep expensive consistency checks disabled by
         // default: shadowforks can inherit tens of millions of source-chain
-        // blocks through the lazy snapshot index, and regtest-style
+        // blocks, and regtest-style
         // CheckBlockIndex passes can stall every mined block for minutes.
         fMiningRequiresPeers = false;
         fDefaultConsistencyChecks = false;
