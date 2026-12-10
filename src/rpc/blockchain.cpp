@@ -137,13 +137,8 @@ UniValue blockheaderToJSON(const CBlockIndex* blockindex)
     result.pushKV("difficulty", GetDifficulty(blockindex));
     result.pushKV("chainwork", blockindex->nChainWork.GetHex());
 
-    const bool on_active_chain = chainActive.Contains(blockindex);
-    const CBlockIndex* pprev = blockindex->pprev;
-    if (pprev == NULL && on_active_chain && blockindex->nHeight > 0) {
-        pprev = chainActive[blockindex->nHeight - 1];
-    }
-    if (pprev)
-        result.pushKV("previousblockhash", pprev->GetBlockHash().GetHex());
+    if (blockindex->pprev)
+        result.pushKV("previousblockhash", blockindex->pprev->GetBlockHash().GetHex());
     CBlockIndex *pnext = chainActive.Next(blockindex);
     if (pnext)
         result.pushKV("nextblockhash", pnext->GetBlockHash().GetHex());
@@ -190,13 +185,8 @@ UniValue blockToJSON(const CBlock& block, const CBlockIndex* blockindex, bool tx
     if (block.auxpow)
         result.pushKV("auxpow", AuxpowToJSON(*block.auxpow));
 
-    const bool on_active_chain = chainActive.Contains(blockindex);
-    const CBlockIndex* pprev = blockindex->pprev;
-    if (pprev == NULL && on_active_chain && blockindex->nHeight > 0) {
-        pprev = chainActive[blockindex->nHeight - 1];
-    }
-    if (pprev)
-        result.pushKV("previousblockhash", pprev->GetBlockHash().GetHex());
+    if (blockindex->pprev)
+        result.pushKV("previousblockhash", blockindex->pprev->GetBlockHash().GetHex());
     CBlockIndex *pnext = chainActive.Next(blockindex);
     if (pnext)
         result.pushKV("nextblockhash", pnext->GetBlockHash().GetHex());
@@ -774,11 +764,7 @@ static CBlockUndo GetUndoChecked(const CBlockIndex* pblockindex)
         throw JSONRPCError(RPC_MISC_ERROR, "Undo data not available (pruned data)");
     }
 
-    const CBlockIndex* pprev = pblockindex->pprev;
-    if (pprev == NULL && chainActive.Contains(pblockindex) && pblockindex->nHeight > 0) {
-        pprev = chainActive[pblockindex->nHeight - 1];
-    }
-    if (pprev == NULL || !UndoReadFromDisk(blockUndo, pblockindex->GetUndoPos(), pprev->GetBlockHash())) {
+    if (!UndoReadFromDisk(blockUndo, pblockindex->GetUndoPos(), pblockindex->pprev->GetBlockHash())) {
         throw JSONRPCError(RPC_MISC_ERROR, "Can't read undo data from disk");
     }
 
@@ -862,9 +848,8 @@ UniValue getblock(const JSONRPCRequest& request)
 
         block = GetBlockChecked(pblockindex);
 
-        // blockToJSON reads chainActive (confirmations, next block) and, in
-        // shadow mode, may load lazy index entries, so it runs under cs_main
-        // on every node. Upstream called it unlocked, racing with reorgs.
+        // blockToJSON reads chainActive (confirmations, next block), so it
+        // runs under cs_main. Upstream called it unlocked, racing with reorgs.
         if (verbosity > 0)
             return blockToJSON(block, pblockindex, verbosity >= 2);
     }

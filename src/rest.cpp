@@ -148,20 +148,6 @@ static bool rest_headers(HTTPRequest* req,
 
     std::vector<const CBlockIndex *> headers;
     headers.reserve(count);
-    CDataStream ssHeader(SER_NETWORK, PROTOCOL_VERSION);
-    const CChainParams& chainparams = Params();
-    UniValue jsonHeaders(UniValue::VARR);
-    // Shadow fork lazy indexes may load entries while serializing, which
-    // requires cs_main; elsewhere keep upstream's scope and read headers
-    // (including AuxPoW data from disk) without holding the lock.
-    const bool fSerializeUnderLock = chainparams.GetConsensus(0).fShadowForkMode;
-    const auto serialize_headers = [&]() {
-        BOOST_FOREACH(const CBlockIndex *pindex, headers) {
-            ssHeader << pindex->GetBlockHeader(chainparams.GetConsensus(pindex->nHeight));
-            if (rf == RF_JSON)
-                jsonHeaders.push_back(blockheaderToJSON(pindex));
-        }
-    };
     {
         LOCK(cs_main);
         const CBlockIndex *pindex = LookupBlockIndex(hash);
@@ -171,11 +157,13 @@ static bool rest_headers(HTTPRequest* req,
                 break;
             pindex = chainActive.Next(pindex);
         }
-        if (fSerializeUnderLock)
-            serialize_headers();
     }
-    if (!fSerializeUnderLock)
-        serialize_headers();
+
+    CDataStream ssHeader(SER_NETWORK, PROTOCOL_VERSION);
+    const CChainParams& chainparams = Params();
+    BOOST_FOREACH(const CBlockIndex *pindex, headers) {
+        ssHeader << pindex->GetBlockHeader(chainparams.GetConsensus(pindex->nHeight));
+    }
 
     switch (rf) {
     case RF_BINARY: {
@@ -192,6 +180,14 @@ static bool rest_headers(HTTPRequest* req,
         return true;
     }
     case RF_JSON: {
+        UniValue jsonHeaders(UniValue::VARR);
+        {
+            // blockheaderToJSON reads chainActive; hold cs_main. Upstream ran it unlocked.
+            LOCK(cs_main);
+            BOOST_FOREACH(const CBlockIndex *pindex, headers) {
+                jsonHeaders.push_back(blockheaderToJSON(pindex));
+            }
+        }
         std::string strJSON = jsonHeaders.write() + "\n";
         req->WriteHeader("Content-Type", "application/json");
         req->WriteReply(HTTP_OK, strJSON);
@@ -254,8 +250,7 @@ static bool rest_block(HTTPRequest* req,
     case RF_JSON: {
         UniValue objBlock(UniValue::VOBJ);
         {
-            // blockToJSON reads chainActive (and lazy shadow index entries);
-            // hold cs_main on every node. Upstream ran it unlocked.
+            // blockToJSON reads chainActive; hold cs_main. Upstream ran it unlocked.
             LOCK(cs_main);
             objBlock = blockToJSON(block, pblockindex, showTxDetails);
         }

@@ -56,7 +56,8 @@ std::string ChainNameFromCommandLine();
 
 /** Space-separated capability tokens (see doc/shadowfork.md):
  *  shadowfork-flags-v2: strict -shadowfork / -shadowforkheight flag pair;
- *  shadowfork-cut-v1: the startup cut is recorded and kept across restarts. */
+ *  shadowfork-cut-v1: the startup cut is recorded and kept across restarts;
+ *  shadowfork-snapshot-v3: builds and reads block-index snapshot format 3. */
 extern const char* const SHADOWFORK_CAPABILITIES;
 
 /**

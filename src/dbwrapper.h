@@ -108,6 +108,12 @@ public:
 
     bool Valid();
 
+    /** False if the iterator stopped because of a read error rather than the end of the data. */
+    bool StatusOk() const { return piter->status().ok(); }
+
+    /** The raw (serialized) key; only valid until the iterator moves. */
+    leveldb::Slice GetKeySlice() const { return piter->key(); }
+
     void SeekToFirst();
 
     template<typename K> void Seek(const K& key) {

@@ -134,7 +134,7 @@ std::string ChainNameFromCommandLine()
     return CBaseChainParams::MAIN;
 }
 
-const char* const SHADOWFORK_CAPABILITIES = "shadowfork-flags-v2 shadowfork-cut-v1";
+const char* const SHADOWFORK_CAPABILITIES = "shadowfork-flags-v2 shadowfork-cut-v1 shadowfork-snapshot-v3";
 
 bool ShadowForkEnabledFromCommandLine()
 {
