@@ -11,7 +11,9 @@ Typical uses:
 - replaying new source-chain blocks onto a diverged local chain.
 
 [dogecoin-shadow-orchestrator](https://github.com/DogeOS69/dogecoin-shadow-orchestrator)
-manages fleets of shadow fork instances on top of this mode.
+manages fleets of shadow fork instances on top of this mode. For Docker
+images and Compose deployment, see its
+[deployment guide](https://github.com/DogeOS69/dogecoin-shadow-orchestrator/blob/main/DEPLOYMENT.md).
 
 ## Threat model: read this first
 
@@ -71,7 +73,7 @@ datadir. Seed it with a copy of a **stopped** source node's `blocks/` and
 mkdir -p /srv/shadow1/shadowfork
 cp -r ~/.dogecoin/testnet3/blocks ~/.dogecoin/testnet3/chainstate /srv/shadow1/shadowfork/
 
-dogecoind -datadir=/srv/shadow1 -shadowfork -shadowforkchain=test [-shadowforkheight=<n>]
+dogecoind -datadir=/srv/shadow1 -shadowfork -shadowforkchain=test -shadowforkheight=tip
 dogecoin-cli -datadir=/srv/shadow1 -shadowfork getblockchaininfo   # same tip as the source
 ```
 
@@ -218,8 +220,11 @@ load (about 8 GB for testnet).
 ## Tests
 
 With `--enable-shadowfork`, `qa/pull-tester/rpc-tests.py` runs `shadowfork.py`,
-`shadowfork_cut.py` and `shadowfork_cut_memory.py` (both also with
+`shadowfork_cut.py` and `shadowfork_cut_memory.py` (each also with
 `--usesnapshot`) and `shadowfork_snapshot.py`.
-It also offers the extended `shadowfork_integration.py`, whose source-chain
-subtests need `TESTNET_RPC_URL`. Default builds run `shadowfork_disabled.py`,
-which checks that shadow mode is rejected.
+The opt-in extended `shadowfork_integration.py` checks sentinel spending for
+P2PKH, P2SH-P2PKH, bare multisig and P2SH multisig, plus rejection of
+missing-input and double-spend blocks. It needs no external source node or
+helper binary. Run it with `qa/pull-tester/rpc-tests.py shadowfork_integration`.
+Default builds run `shadowfork_disabled.py`, which checks that shadow mode is
+rejected.

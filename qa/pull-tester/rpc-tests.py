@@ -248,7 +248,7 @@ testScriptsExt = [
 ]
 
 if ENABLE_SHADOWFORK:
-    # Opt-in; needs TESTNET_RPC_URL for the source-chain subtests.
+    # Opt-in standalone sentinel-spending and invalid-block checks.
     testScriptsExt.append('shadowfork_integration.py')
 
 
