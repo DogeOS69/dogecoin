@@ -4651,12 +4651,13 @@ bool PrepareShadowForkCutInMemory(const CChainParams& chainparams, ShadowForkCut
             const size_t nEnd = nBuckets * (nWorker + 1) / nThreads;
             for (size_t b = nBegin; b < nEnd && !fAbort.load(std::memory_order_relaxed); ++b) {
                 for (BlockMap::const_local_iterator it = mapBlockIndex.cbegin(b); it != mapBlockIndex.cend(b); ++it) {
-                    CBlockIndex* pindex = it->second;
+                    // Boost 1.83's const local-iterator operator-> is broken; use operator*.
+                    CBlockIndex* pindex = (*it).second;
                     if (pindex->nHeight > nCut) {
                         w.vErase.push_back(pindex);
                         continue;
                     }
-                    if (pindex->pprev == NULL ? it->first != hashGenesis : pindex->pprev->nHeight != pindex->nHeight - 1) {
+                    if (pindex->pprev == NULL ? (*it).first != hashGenesis : pindex->pprev->nHeight != pindex->nHeight - 1) {
                         // A blank entry for a missing parent, or heights that
                         // don't link: a reload might not rebuild this shape.
                         w.nReason = pindex->pprev == NULL ? BLANK : HEIGHT;
