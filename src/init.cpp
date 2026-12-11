@@ -998,7 +998,7 @@ bool AppInitParameterInteraction()
         if (!GetBoolArg("-shadowforkstartupcut", true)) {
             return InitError(_("-shadowforktruststartupcut requires -shadowforkstartupcut."));
         }
-        const std::string warning = _("Trusted shadow fork startup cut enabled; inherited chainstate will not be undo-replayed to the requested fork height. The persisted chainstate best-block marker will point at the fork height while UTXO contents remain prepared-volume test state with post-fork source-chain creates/spends. This is only for isolated test runtimes and must not be used on nodes connected to real networks.");
+        const std::string warning = _("Trusted shadow fork startup cut enabled; a new cut must equal the loaded chainstate tip. Use an ordinary cut for a historical height. Previously applied trusted cuts remain loadable, but instances cut below their source tip by older binaries must be recreated from a consistent source copy.");
         InitWarning(warning);
         LogPrintf("WARNING: %s\n", warning);
     }
