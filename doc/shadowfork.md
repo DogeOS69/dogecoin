@@ -62,6 +62,23 @@ space-separated:
 Tools that write shadow fork configs should require the tokens they rely on
 before starting a binary on an instance datadir.
 
+### Upstream provenance and test scope
+
+This fork is based on Dogecoin Core master commit
+`138f7a8517d3a9553ee99e0909ada2a620fc77d4` (1.14.99 prerelease), rather than the
+1.14.9 release (`v1.14.9`, commit
+`e0a1c157791544e818c901bd9341896965afbf9d`). A static comparison of those
+upstream trees found no changed block-validity rules in validation, script,
+consensus, chain parameters, PoW/AuxPoW, mempool/policy, chain/coins, miner,
+versionbits or primitives. The relevant differences were a startup scan
+optimization, filesystem wrappers, a mempool rejection message correction,
+and unused-variable, comment and whitespace cleanup.
+
+That comparison is not a cross-version execution equivalence proof or a review
+of every dependency. Shadow results describe application behavior under the
+relaxations below; acceptance by a shadow node does not establish acceptance
+by an unmodified 1.14.9 node or the real network.
+
 ## Running
 
 A shadow node keeps its chain in the `shadowfork/` subdirectory of its
@@ -84,7 +101,7 @@ Without the copy, the node starts a fresh chain from the source genesis.
 | `-shadowfork` | Enable shadow mode. Strict boolean: `-shadowfork`, `=1`, `=0`, `-noshadowfork`. Any other value is an error. In particular the old `-shadowfork=<height>` form fails with a migration hint. |
 | `-shadowforkchain=main\|test\|regtest` | Source chain whose data, genesis, address prefixes and current consensus rules are inherited (default `main`). |
 | `-shadowforkheight=<n\|tip>` | Cut the loaded source chain back to height `n` on first start (`0` = genesis). Use `tip` to cut at the loaded active-chain tip. Omit to fork there without a cut. Requires `-shadowfork`. See [Startup cut](#startup-cut). |
-| `-shadowforkmaturity=<n>` | Coinbase maturity on the shadow chain (default 1). |
+| `-shadowforkmaturity=<n>` | Coinbase maturity for all shadow-chain outputs, including inherited pre-cut coinbases (default 1). |
 
 Block files are read and written with the source chain's disk magic, so the
 copied `blocks/` need no conversion.
@@ -94,16 +111,32 @@ copied `blocks/` need no conversion.
 - Sentinel signatures satisfy `CHECKSIG`/`CHECKMULTISIG` (mempool and blocks).
 - Minimum-difficulty proof of work; with `-shadowforkinstantmining` (default
   on) locally submitted blocks skip the PoW check.
+- Submitted `nBits` is not checked against the source retarget rule, even with
+  instant mining off, so source blocks can be replayed under the flattened
+  shadow parameters. Chain selection still credits work from the claimed
+  target. With instant mining on, that credit requires no corresponding PoW:
+  raw block submission gives full control over the isolated instance's chain.
 - Legacy (non-AuxPoW) blocks are allowed at any height.
-- Simplified (constant) block rewards; coinbase maturity from
-  `-shadowforkmaturity`.
+- Templates use simplified block rewards. Submitted blocks skip the
+  subsidy-plus-fees coinbase reward ceiling (`bad-cb-amount`); transaction
+  value/range checks still apply. This acceptance relaxation is broader than
+  the template's reward calculation.
+- Coinbase maturity comes from `-shadowforkmaturity` for every creation height,
+  including copied coinbases from before the cut. The default is one block;
+  source-chain maturity transitions are not preserved.
 - BIP9 deployments (CSV, segwit) are reported as failed, matching Dogecoin
   mainnet and testnet, where they never activated. BIP68 relative locks are
   still enforced as mempool policy, as on the real networks.
 
-Every other rule is the source chain's current one, including BIP30/34/65/66.
+The remaining validation uses the source chain's current parameters, including
+BIP30/34/65/66.
 With instant mining on, submitted blocks also skip the AuxPoW checks, which
 are part of the proof-of-work check.
+
+Treat raw block submission as trusted operator access, and do not use shadow
+acceptance to test source-chain difficulty, subsidy limits or coinbase maturity.
+The orchestrator's RPC proxy excludes `submitblock` by default; enabling it or
+using direct node RPC bypasses that restriction.
 
 ### Network isolation
 
@@ -157,11 +190,24 @@ or, with fast block candidates, a retained branch with at least the cut
 block's work), the records are found by scanning `blocks/index` and the index
 is reloaded instead, as before; debug.log says why.
 
-`-shadowforktruststartupcut` (default off) is a faster cut for prepared test
-volumes. It moves the chainstate's best block to `n` without disconnecting
-anything, so the UTXO set keeps the source chain's state above `n`. Such a
-datadir must always be started with the flag again. Startup verification is
-limited to `-checklevel=2`, because undo checks cannot pass on that UTXO set.
+`-shadowforktruststartupcut` (default off) requires the requested cut height to
+equal the loaded chainstate tip. Use it only when a prepared volume's metadata
+base matches the copied chainstate tip; `-shadowforkheight=tip` also satisfies
+this requirement. The cut leaves the coins unchanged and erases inherited
+block-index entries above that tip. A historical trusted cut is refused with
+an instruction to use an ordinary cut (`-shadowforktruststartupcut=0`); there is
+no automatic fallback to a potentially long rewind. An interrupted PENDING
+trusted cut below its recorded source tip is also refused and must be recreated
+using an ordinary cut.
+
+A trusted datadir must always be restarted with the flag again. Older binaries
+allowed trusted cuts below the copied tip, relabelling the chainstate's best
+block while retaining source-tip coins. Already APPLIED records from those
+binaries remain loadable; startup does not detect or repair their inconsistent
+coins. **Recreate any instance that used such a historical trusted cut from a
+consistent source copy.** Changing its restart flags cannot repair it. Startup
+verification remains capped at `-checklevel=2` for trusted records for backward
+compatibility with those older datadirs.
 
 `-reindex`, `-reindex-chainstate` and `-prune` are refused in shadow mode.
 Reindexing would replay the inherited source blocks. To start over, recreate

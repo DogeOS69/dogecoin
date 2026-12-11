@@ -63,12 +63,12 @@ class ShadowForkCutTest(BitcoinTestFramework):
         node = self.nodes[0]
         addr = node.getnewaddress()
         node.generatetoaddress(CUT_HEIGHT - 2, addr)
-        # A wallet output created just below the cut and spent just above it:
-        # a trusted cut keeps the spent UTXO state, which undo-replay checks
-        # (VerifyDB level 3) would reject without the trusted-cut level cap.
+        # A wallet output created just below the cut and spent just above it
+        # distinguishes a real rewind from merely relabelling the source coins.
         self.below_cut_txid = node.sendtoaddress(node.getnewaddress(), 1000)
         node.generatetoaddress(2, addr)  # heights CUT_HEIGHT-1, CUT_HEIGHT
         assert_equal(node.getblockcount(), CUT_HEIGHT)
+        self.cut_stats = node.gettxoutsetinfo()
         vout = [o['n'] for o in node.getrawtransaction(self.below_cut_txid, 1)['vout'] if o['value'] == 1000][0]
         raw = node.createrawtransaction([{"txid": self.below_cut_txid, "vout": vout}], {node.getnewaddress(): 999})
         node.sendrawtransaction(node.signrawtransaction(raw)['hex'])
@@ -80,6 +80,12 @@ class ShadowForkCutTest(BitcoinTestFramework):
         node.reconsiderblock(fork_block)
         assert_equal(node.getblockcount(), SOURCE_HEIGHT)
         assert_equal(len(node.getchaintips()), 2)
+        # Trusted cuts now stay at the source tip. Keep entries above that tip
+        # so their purge and its mid-purge crash recovery still get exercised.
+        self.above_tip = node.generatetoaddress(2, addr)
+        node.invalidateblock(self.above_tip[0])
+        assert_equal(node.getblockcount(), SOURCE_HEIGHT)
+        self.source_stats = node.gettxoutsetinfo()
 
         self.hashes = {h: node.getblockhash(h) for h in range(SOURCE_HEIGHT + 1)}
         self.block_hex = {h: node.getblock(self.hashes[h], False) for h in range(CUT_HEIGHT + 1, SOURCE_HEIGHT + 1)}
@@ -137,6 +143,14 @@ class ShadowForkCutTest(BitcoinTestFramework):
             if tip_height == CUT_HEIGHT or node.getblockhash(CUT_HEIGHT + 1) != erased:
                 assert_raises_message(JSONRPCException, "Block not found", node.getblockheader, erased)
 
+    def assert_trusted_tip_state(self, node, tip_height=SOURCE_HEIGHT):
+        assert_equal(node.getblockchaininfo()['chain'], 'shadowfork')
+        assert_equal(node.getblockhash(SOURCE_HEIGHT), self.hashes[SOURCE_HEIGHT])
+        assert_equal(node.getblockcount(), tip_height)
+        for erased in self.above_tip:
+            assert_raises_message(JSONRPCException, "Block not found", node.getblockheader, erased)
+        assert_equal(node.verifychain(3, 0), True)
+
     # ------------------------------------------------------------------ tests
 
     def run_test(self):
@@ -155,7 +169,8 @@ class ShadowForkCutTest(BitcoinTestFramework):
         for failpoint in FAILPOINTS:
             self.test_crash_recovery(failpoint, trusted=False)
 
-        self.log.info("Trusted cut: restart passes VerifyDB, crash recovery, mode mismatch")
+        self.log.info("Trusted cut: historical refusal, tip consistency, restart and crash recovery")
+        self.test_trusted_historical_cut_refused()
         self.test_trusted_cut()
         for failpoint in ("after-pending", "after-flush", "after-sync", "mid-purge", "after-applied"):
             self.test_crash_recovery(failpoint, trusted=True)
@@ -222,41 +237,64 @@ class ShadowForkCutTest(BitcoinTestFramework):
     def test_crash_recovery(self, failpoint, trusted):
         self.log.info("  failpoint %s (%s)", failpoint, "trusted" if trusted else "ordinary")
         base = self.make_instance(("trusted-" if trusted else "") + failpoint)
-        args = ["-shadowforkheight=%d" % CUT_HEIGHT]
+        cut_height = SOURCE_HEIGHT if trusted else CUT_HEIGHT
+        check_state = self.assert_trusted_tip_state if trusted else self.assert_cut_state
+        args = ["-shadowforkheight=%d" % cut_height]
         if trusted:
             args.append("-shadowforktruststartupcut=1")
         self.run_until_exit(base, args + ["-shadowforktestfailpoint=" + failpoint, "-shadowforkcutpurgebatch=1"],
                             "Shadow fork test failpoint %s reached" % failpoint)
         node = self.start(base, args)
-        self.assert_cut_state(node)
+        check_state(node)
         node.generatetoaddress(2, node.getnewaddress())
         stop_node(node, INSTANCE)
         node = self.start(base, args)
-        self.assert_cut_state(node, CUT_HEIGHT + 2)
+        check_state(node, cut_height + 2)
+        stop_node(node, INSTANCE)
+
+    def test_trusted_historical_cut_refused(self):
+        base = self.make_instance("trusted-historical")
+        self.run_until_exit(base, ["-shadowforkheight=%d" % CUT_HEIGHT, "-shadowforktruststartupcut=1"],
+                            "use an ordinary cut (-shadowforktruststartupcut=0)")
+        # Refusal writes no cut record and leaves coins untouched: the same
+        # datadir can immediately perform an ordinary historical cut.
+        node = self.start(base, ["-shadowforkheight=%d" % CUT_HEIGHT])
+        self.assert_cut_state(node)
+        assert_equal(node.gettxoutsetinfo()['hash_serialized'], self.cut_stats['hash_serialized'])
         stop_node(node, INSTANCE)
 
     def test_trusted_cut(self):
         base = self.make_instance("trusted")
-        args = ["-shadowforkheight=%d" % CUT_HEIGHT, "-shadowforktruststartupcut=1"]
+        args = ["-shadowforkheight=%d" % SOURCE_HEIGHT, "-shadowforktruststartupcut=1"]
         node = self.start(base, args)
-        self.assert_cut_state(node)
+        self.assert_trusted_tip_state(node)
+        assert_equal(node.gettxoutsetinfo()['hash_serialized'], self.source_stats['hash_serialized'])
         mined = node.generatetoaddress(3, node.getnewaddress())
         stop_node(node, INSTANCE)
-        # Default -checklevel=3 would undo-replay blocks below the cut against
-        # the trusted (source-tip) UTXO set and fail without the level cap.
+        # A trusted cut at the source tip has the correct historical coins,
+        # including after restart; explicit undo verification must pass.
         node = self.start(base, args)
         assert_equal(node.getbestblockhash(), mined[-1])
-        # Undo-replay down past the cut fails against the trusted UTXO set,
-        # which is why startup caps the level.
-        assert_equal(node.verifychain(3, 6), False)
+        assert_equal(node.verifychain(3, 0), True)
         assert_equal(node.verifychain(2, 6), True)
         stop_node(node, INSTANCE)
         with open(os.path.join(base, "node%d" % INSTANCE, "shadowfork", "debug.log"), encoding="utf8") as f:
             assert "Shadow fork trusted cut: limiting -checklevel to 2" in f.read()
-        self.run_until_exit(base, ["-shadowforkheight=%d" % CUT_HEIGHT], "cut with -shadowforktruststartupcut")
+        self.run_until_exit(base, ["-shadowforkheight=%d" % SOURCE_HEIGHT], "cut with -shadowforktruststartupcut")
         # The height may be omitted on restart; the record supplies it.
         node = self.start(base, ["-shadowforktruststartupcut=1"])
         assert_equal(node.getbestblockhash(), mined[-1])
+        stop_node(node, INSTANCE)
+        # The symbolic tip form is also safe and keeps its recorded height on restart.
+        base = self.make_instance("trusted-tip")
+        args = ["-shadowforkheight=tip", "-shadowforktruststartupcut=1"]
+        node = self.start(base, args)
+        self.assert_trusted_tip_state(node)
+        mined = node.generatetoaddress(1, node.getnewaddress())
+        stop_node(node, INSTANCE)
+        node = self.start(base, args)
+        assert_equal(node.getbestblockhash(), mined[-1])
+        self.assert_trusted_tip_state(node, SOURCE_HEIGHT + 1)
         stop_node(node, INSTANCE)
         # A new trusted cut still needs an explicit positive height.
         fresh = self.make_instance("trusted-noheight")
