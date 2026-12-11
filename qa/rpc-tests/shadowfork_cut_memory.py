@@ -290,7 +290,7 @@ class ShadowForkCutMemoryTest(BitcoinTestFramework):
 
         self.log.info("In-memory cut matches a reload in the same process")
         for name, args in (("fast", cut), ("nofast", cut + ["-shadowforkfastblockindexcandidates=0"]),
-                           ("trusted", cut + ["-shadowforktruststartupcut=1"]),
+                           ("trusted", ["-shadowforkheight=%d" % SOURCE_HEIGHT, "-shadowforktruststartupcut=1"]),
                            ("at-tip", ["-shadowforkheight=%d" % SOURCE_HEIGHT]),
                            ("tip", ["-shadowforkheight=tip"]),
                            ("at-genesis", ["-shadowforkheight=0"]),
@@ -300,7 +300,7 @@ class ShadowForkCutMemoryTest(BitcoinTestFramework):
         self.log.info("RPC state right after the in-memory cut equals the state after a restart")
         self.reference = {}
         for name, args in (("fast", cut), ("nofast", cut + ["-shadowforkfastblockindexcandidates=0"]),
-                           ("trusted", cut + ["-shadowforktruststartupcut=1"]),
+                           ("trusted", ["-shadowforkheight=%d" % SOURCE_HEIGHT, "-shadowforktruststartupcut=1"]),
                            ("at-tip", ["-shadowforkheight=%d" % SOURCE_HEIGHT]),
                            ("tip", ["-shadowforkheight=tip"]),
                            ("at-genesis", ["-shadowforkheight=0"])):
@@ -463,11 +463,12 @@ class ShadowForkCutMemoryTest(BitcoinTestFramework):
         assert "test failpoint cut-memory-decline" in log
 
         for trusted in (False, True):
-            extra = ["-shadowforktruststartupcut=1"] if trusted else []
+            crash_args = (["-shadowforkheight=%d" % SOURCE_HEIGHT, "-shadowforktruststartupcut=1"]
+                          if trusted else args)
             base = self.make_instance("after-applied" + ("-trusted" if trusted else ""))
-            self.run_until_exit(base, args + extra + ["-shadowforktestfailpoint=after-applied"],
+            self.run_until_exit(base, crash_args + ["-shadowforktestfailpoint=after-applied"],
                                 "Shadow fork test failpoint after-applied reached")
-            node = self.start(base, args + extra)
+            node = self.start(base, crash_args)
             assert_equal(self.index_state(node), self.reference["trusted" if trusted else "fast"])
             log = self.stop(node, base)
             assert IN_MEMORY not in log and "applied; erased" not in log

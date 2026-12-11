@@ -90,4 +90,40 @@ BOOST_AUTO_TEST_CASE(refuses_unusable_block_databases)
     SelectParams(CBaseChainParams::MAIN);
 }
 
+BOOST_AUTO_TEST_CASE(refuses_historical_pending_trusted_cuts)
+{
+    SetArgs({"-shadowforkchain=regtest", "-shadowforktruststartupcut"});
+    SelectParams(CBaseChainParams::SHADOWFORK);
+    const CChainParams& shadow = Params();
+    const uint256 originalBest = pcoinsTip->GetBestBlock();
+
+    // An older binary may have crashed before or after relabelling coins for
+    // a trusted historical cut. Neither PENDING state may be made APPLIED.
+    ShadowForkCutRecord record;
+    record.nState = ShadowForkCutRecord::PENDING;
+    record.nMode = ShadowForkCutRecord::TRUSTED;
+    record.nHeight = 4;
+    record.hashTarget = uint256S("0x01");
+    record.hashSourceTip = uint256S("0x02");
+    BOOST_CHECK(pblocktree->WriteShadowForkCut(record));
+    for (const uint256& best : {record.hashSourceTip, record.hashTarget}) {
+        pcoinsTip->SetBestBlock(best);
+        BOOST_CHECK(!Prepare(shadow));
+        BOOST_CHECK(pcoinsTip->GetBestBlock() == best);
+        ShadowForkCutRecord saved;
+        BOOST_CHECK(pblocktree->ReadShadowForkCut(saved));
+        BOOST_CHECK(saved.nState == ShadowForkCutRecord::PENDING);
+    }
+
+    // APPLIED records are deliberately preserved for compatibility; this
+    // guard does not claim to detect or repair their historical coin contents.
+    record.nState = ShadowForkCutRecord::APPLIED;
+    BOOST_CHECK(pblocktree->WriteShadowForkCut(record));
+    BOOST_CHECK(Prepare(shadow));
+
+    pcoinsTip->SetBestBlock(originalBest);
+    SetArgs({});
+    SelectParams(CBaseChainParams::MAIN);
+}
+
 BOOST_AUTO_TEST_SUITE_END()

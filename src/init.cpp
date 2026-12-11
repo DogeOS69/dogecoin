@@ -488,7 +488,7 @@ std::string HelpMessage(HelpMessageMode mode)
         strUsage += HelpMessageOpt("-shadowforksnapshotroot=<dir>", _("Root directory for shadow fork snapshots (<dir>/<chain>/blockindex.dat); defaults to the first existing shadow-snapshots directory in the datadir or its parent, else <datadir>/shadow-snapshots"));
         strUsage += HelpMessageOpt("-shadowforkscanthreads=<n>", _("Threads for shadow fork block-index scans (snapshot load, startup cut) (default: number of cores, at most 8)"));
         strUsage += HelpMessageOpt("-shadowforkstartupcut", _("In shadow fork mode, cut the active chain to -shadowforkheight during startup instead of requiring external invalidateblock rollback (default: 1)"));
-        strUsage += HelpMessageOpt("-shadowforktruststartupcut", _("In shadow fork mode, trust the prepared-volume UTXO snapshot when cutting to -shadowforkheight, without undo-replaying inherited source blocks. Intended only for isolated test runtimes that spend post-fork outputs; do not enable on nodes connected to real networks because chainstate will not match consensus history (default: 0)"));
+        strUsage += HelpMessageOpt("-shadowforktruststartupcut", _("In shadow fork mode, require the startup cut height to equal the loaded chainstate tip. Historical cuts must use an ordinary cut with this flag disabled. Previously applied trusted cuts are preserved on restart; recreate instances cut below their source tip by older binaries (default: 0)"));
         strUsage += HelpMessageOpt("-shadowforkskipwalletrescan", _("In shadow fork mode, trust the startup-cut tip and skip stale inherited wallet rescans (default: 1)"));
         strUsage += HelpMessageOpt("-shadowforkmemoryonlywallet", _("In shadow fork mode, skip wallet transaction DB loads and keep wallet-generated state in memory only, including transactions, address/account metadata, keys, keypool, and HD counters. Intended only for isolated test runtimes; do not later reuse generated addresses with this flag disabled (default: 0)"));
     }
@@ -1711,8 +1711,8 @@ bool AppInitMain(boost::thread_group& threadGroup, CScheduler& scheduler)
 
                 int nCheckLevel = GetArg("-checklevel", DEFAULT_CHECKLEVEL);
                 if (chainparams.GetConsensus(0).fShadowForkMode && nCheckLevel > 2 && ShadowForkTrustedCutApplied()) {
-                    // A trusted cut keeps source-chain UTXO state above the cut,
-                    // so undo-replay checks (levels 3+) cannot pass there.
+                    // Older binaries allowed trusted cuts below the source tip,
+                    // whose retained UTXO state cannot pass undo-replay checks.
                     LogPrintf("Shadow fork trusted cut: limiting -checklevel to 2\n");
                     nCheckLevel = 2;
                 }

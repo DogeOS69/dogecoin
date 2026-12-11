@@ -4285,6 +4285,12 @@ bool PrepareShadowForkCutBeforeLoad(const CChainParams& chainparams, bool& fHave
             __func__, fTrustedRecord ? "with" : "without", fTrustedRecord ? "with" : "without");
     }
 
+    if (record.nState == ShadowForkCutRecord::PENDING && fTrustedRecord &&
+        record.hashTarget != record.hashSourceTip) {
+        return error("%s: cannot resume a trusted shadow fork cut below its recorded source tip; "
+            "recreate the instance and use an ordinary cut (-shadowforktruststartupcut=0)", __func__);
+    }
+
     if (record.nState == ShadowForkCutRecord::PENDING && pcoinsTip->GetBestBlock() == record.hashTarget) {
         // A cut interrupted after its chainstate reached the target.
         if (!FinishShadowForkCutOnDisk(record, NULL)) {
@@ -5033,6 +5039,11 @@ bool ApplyShadowForkStartupCut(const CChainParams& chainparams, bool& fReloadInd
             return error("%s: requested shadow fork height %d is above loaded source height %d",
                 __func__, requested_height, loaded_tip->nHeight);
         }
+        if (GetBoolArg("-shadowforktruststartupcut", false) && requested_height != loaded_tip->nHeight) {
+            return error("%s: a trusted shadow fork cut requires the requested height %d to equal the loaded chainstate tip %d; "
+                "use an ordinary cut (-shadowforktruststartupcut=0)",
+                __func__, requested_height, loaded_tip->nHeight);
+        }
         record.nState = ShadowForkCutRecord::PENDING;
         record.nMode = GetBoolArg("-shadowforktruststartupcut", false) ? ShadowForkCutRecord::TRUSTED : ShadowForkCutRecord::ORDINARY;
         record.nHeight = static_cast<int32_t>(requested_height);
@@ -5059,15 +5070,12 @@ bool ApplyShadowForkStartupCut(const CChainParams& chainparams, bool& fReloadInd
 
     CValidationState state;
     if (record.nMode == ShadowForkCutRecord::TRUSTED) {
-        if (best != source_tip && best != target) {
-            return error("%s: trusted shadow fork cut expects the chainstate at the source tip or the target, found %s; recreate the instance",
-                __func__, best->GetBlockHash().ToString());
+        if (target != source_tip || best != target) {
+            return error("%s: a trusted shadow fork cut requires the target to equal the loaded chainstate tip; "
+                "recreate the instance and use an ordinary cut (-shadowforktruststartupcut=0)", __func__);
         }
-        LogPrintf("WARNING: %s: trusted shadow fork cut moves the chainstate best block from height %d to %d without disconnecting blocks; "
-            "UTXO contents keep the source-chain state above the cut. Only for isolated test runtimes.\n",
-            __func__, best->nHeight, target->nHeight);
-        pcoinsTip->SetBestBlock(record.hashTarget);
-        chainActive.SetTip(target);
+        LogPrintf("%s: trusted shadow fork cut at the loaded chainstate tip %d; UTXO contents unchanged\n",
+            __func__, target->nHeight);
     } else {
         if (best->nHeight < target->nHeight || best->GetAncestor(target->nHeight) != target ||
             source_tip->GetAncestor(best->nHeight) != best) {
